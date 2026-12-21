@@ -1,46 +1,53 @@
-import { useEffect, useRef, useState } from "react";
-import { loadData, saveData, STORAGE_KEY } from "./lib/storage";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { SyncStore } from "./lib/sync";
 import type { FinanceData, Goal, Transaction } from "./lib/types";
 
 const newId = () =>
   // randomUUID n'existe qu'en contexte sécurisé (https ou localhost).
   crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
+/** Ajoute les éléments absents : réappliqué après une coupure, l'ajout ne crée pas de doublon. */
+const addMissing = <T extends { id: string }>(list: T[], items: T[]) => {
+  const known = new Set(list.map((x) => x.id));
+  return [...list, ...items.filter((x) => !known.has(x.id))];
+};
+
+export type Finance = ReturnType<typeof useFinance>;
+
 export function useFinance() {
-  const [loaded] = useState(loadData);
-  const [data, setData] = useState(loaded.data);
-  const [saveFailed, setSaveFailed] = useState(false);
+  const [store] = useState(() => new SyncStore());
+  const state = useSyncExternalStore(store.subscribe, store.getState);
+  const { update } = store;
 
-  const latest = useRef(loaded.data);
-
-  // On n'écrit que sur action de l'utilisateur, jamais au chargement : un onglet qui
-  // s'ouvre pourrait sinon écraser une modification faite au même moment dans un autre.
-  function update(change: (d: FinanceData) => FinanceData) {
-    latest.current = change(latest.current);
-    setData(latest.current);
-    setSaveFailed(!saveData(latest.current));
-  }
-
-  // Garde plusieurs onglets synchronisés, pour qu'aucun n'écrase les ajouts de l'autre.
   useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key !== STORAGE_KEY && e.key !== null) return;
-      latest.current = loadData().data;
-      setData(latest.current);
+    void store.load();
+    // Récupère ce qui a été saisi sur un autre appareil quand on revient sur la page.
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && store.getState().status !== "login") void store.load();
     };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
+    const onLeave = (e: BeforeUnloadEvent) => {
+      if (store.hasPending()) e.preventDefault();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    window.addEventListener("beforeunload", onLeave);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+      window.removeEventListener("beforeunload", onLeave);
+    };
+  }, [store]);
 
   return {
-    data,
-    loadWarning: loaded.warning,
-    saveFailed,
-    addTransactions: (items: Omit<Transaction, "id">[]) =>
-      update((d) => ({
-        ...d,
-        transactions: [...d.transactions, ...items.map((t) => ({ ...t, id: newId() }))],
-      })),
+    ...state,
+    reload: store.load,
+    login: store.login,
+    logout: store.logout,
+    replaceAll: (data: FinanceData) => update(() => data),
+    addTransactions: (items: Omit<Transaction, "id">[]) => {
+      const added = items.map((t) => ({ ...t, id: newId() }));
+      update((d) => ({ ...d, transactions: addMissing(d.transactions, added) }));
+    },
     updateTransaction: (id: string, item: Omit<Transaction, "id">) =>
       update((d) => ({
         ...d,
@@ -48,11 +55,13 @@ export function useFinance() {
       })),
     deleteTransaction: (id: string) =>
       update((d) => ({ ...d, transactions: d.transactions.filter((t) => t.id !== id) })),
-    saveGoal: (goal: Omit<Goal, "id">, id?: string) =>
+    saveGoal: (goal: Omit<Goal, "id">, id?: string) => {
+      const saved = { ...goal, id: id ?? newId() };
       update((d) => ({
         ...d,
-        goals: id ? d.goals.map((g) => (g.id === id ? { ...goal, id } : g)) : [...d.goals, { ...goal, id: newId() }],
-      })),
+        goals: id ? d.goals.map((g) => (g.id === id ? saved : g)) : addMissing(d.goals, [saved]),
+      }));
+    },
     deleteGoal: (id: string) =>
       update((d) => ({
         ...d,

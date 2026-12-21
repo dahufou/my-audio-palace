@@ -1,8 +1,6 @@
-import { isValidDate } from "./format";
-import type { FinanceData } from "./types";
-
-export const STORAGE_KEY = "suivi-financier";
-export const BACKUP_KEY = `${STORAGE_KEY}:illisible`;
+// Module partagé avec le serveur, que Node exécute sans compilation : d'où les extensions .ts.
+import { isValidDate } from "./format.ts";
+import type { FinanceData } from "./types.ts";
 
 export const defaultData = (): FinanceData => ({
   version: 1,
@@ -47,37 +45,23 @@ export function isFinanceData(v: unknown): v is FinanceData {
   );
 }
 
-export function loadData(): { data: FinanceData; warning: string | null } {
-  let raw: string | null;
+/** Lit une sauvegarde : fichier téléchargé depuis l'application ou copie faite par le serveur. */
+export function parseBackup(text: string): FinanceData | null {
   try {
-    raw = localStorage.getItem(STORAGE_KEY);
+    const parsed: unknown = JSON.parse(text);
+    if (isFinanceData(parsed)) return parsed;
+    if (isRecord(parsed) && isFinanceData(parsed.data)) return parsed.data;
   } catch {
-    return { data: defaultData(), warning: null }; // L'échec sera signalé à la première écriture.
+    // JSON invalide : même réponse qu'un contenu inattendu.
   }
-  if (raw === null) return { data: defaultData(), warning: null };
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (isFinanceData(parsed)) return { data: parsed, warning: null };
-  } catch {
-    // JSON invalide : traité comme des données illisibles ci-dessous.
-  }
-  try {
-    localStorage.setItem(BACKUP_KEY, raw);
-  } catch {
-    // Pas de place pour la copie : rien de plus à tenter.
-  }
-  return {
-    data: defaultData(),
-    warning: `Les données enregistrées étaient illisibles. L'application repart de zéro ; une copie est conservée dans le localStorage sous « ${BACKUP_KEY} ».`,
-  };
+  return null;
 }
 
-/** Renvoie false si le navigateur refuse l'écriture (quota atteint, stockage bloqué). */
-export function saveData(data: FinanceData): boolean {
+/** Données de la première version de l'application, qui enregistrait dans le navigateur. */
+export function browserData(): FinanceData | null {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    return true;
+    return parseBackup(localStorage.getItem("suivi-financier") ?? "");
   } catch {
-    return false;
+    return null; // Stockage bloqué par le navigateur.
   }
 }

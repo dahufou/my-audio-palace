@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { decodeCsv, findDuplicates, guessKind, parseCsv } from "./csv";
 import { parseAmount, parseDate } from "./format";
 import { balances, goalSaved, monthRange, monthStats, shiftMonth } from "./stats";
-import { defaultData, isFinanceData } from "./storage";
+import { defaultData, isFinanceData, parseBackup } from "./data";
 import type { FinanceData } from "./types";
 
 describe("parseAmount", () => {
@@ -106,6 +106,12 @@ describe("statistiques", () => {
   it("passe les années", () => {
     expect(shiftMonth("2026-01", -1)).toBe("2025-12");
     expect(monthRange("2025-11", "2026-02")).toHaveLength(4);
+  });
+
+  it("lit les deux formats de sauvegarde", () => {
+    expect(parseBackup(JSON.stringify(data))).toEqual(data);
+    expect(parseBackup(JSON.stringify({ revision: 4, data }))).toEqual(data);
+    expect(parseBackup("{oops")).toBeNull();
   });
 
   it("valide les données stockées", () => {
