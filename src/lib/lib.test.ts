@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import { decodeCsv, findDuplicates, guessKind, parseCsv } from "./csv";
+import { parseAmount, parseDate } from "./format";
+import { balances, goalSaved, monthRange, monthStats, shiftMonth } from "./stats";
+import { defaultData, isFinanceData } from "./storage";
+import type { FinanceData } from "./types";
+
+describe("parseAmount", () => {
+  it.each([
+    ["1 234,56", 123456],
+    ["1\u202f234,56 €", 123456],
+    ["1.234,56", 123456],
+    ["1,234.56", 123456],
+    ["1.234.567,8", 123456780],
+    ["1,234", 123400],
+    ["-12,5", -1250],
+    ["−12.50", -1250],
+    ["12,50-", -1250],
+    ["+0,07", 7],
+    ["0", 0],
+  ])("%s", (raw, cents) => expect(parseAmount(raw)).toBe(cents));
+
+  it.each(["", "abc", "1,2,3", "--5", "12,3456", "1.23,45"])("refuse « %s »", (raw) =>
+    expect(parseAmount(raw)).toBeNull(),
+  );
+});
+
+describe("parseDate", () => {
+  it.each([
+    ["05/02/2026", "2026-02-05"],
+    ["5-2-26", "2026-02-05"],
+    ["2026-02-05T10:00", "2026-02-05"],
+    ["31/02/2026", null],
+    ["02/25/2026", null],
+    ["", null],
+  ])("%s", (raw, iso) => expect(parseDate(raw)).toBe(iso));
+});
+
+describe("parseCsv", () => {
+  it("lit un export français avec préambule et BOM", () => {
+    const { rows, errors } = parseCsv(
+      '\uFEFFCompte n° 123\r\n\r\nDate;Libellé;Montant\r\n01/02/2026;"CB; CAFÉ";-3,50\r\n02/02/2026;SALAIRE;2 000,00\r\n',
+    );
+    expect(errors).toEqual([]);
+    expect(rows).toEqual([
+      { date: "2026-02-01", label: "CB; CAFÉ", amount: -350, kind: "expense" },
+      { date: "2026-02-02", label: "SALAIRE", amount: 200000, kind: "income" },
+    ]);
+  });
+
+  it("accepte la virgule comme séparateur et un autre ordre de colonnes", () => {
+    expect(parseCsv('Montant,Date,Libelle\n"-12,50",2026-01-03,Pain').rows[0]).toMatchObject({ amount: -1250 });
+  });
+
+  it("signale les lignes fautives au lieu de les tronquer", () => {
+    const { rows, errors } = parseCsv("Date,Libellé,Montant\n01/02/2026,Courses,-12,50\nhier,X,-1\n01/02/2026,Y,-1");
+    expect(rows).toHaveLength(1);
+    expect(errors.map((e) => e.line)).toEqual([2, 3]);
+  });
+
+  it("refuse un fichier sans les colonnes attendues", () => {
+    expect(() => parseCsv("a;b;c\n1;2;3")).toThrow(/Date, Libellé et Montant/);
+  });
+
+  it("décode le Windows-1252", () => {
+    const bytes = new Uint8Array([0x4c, 0x69, 0x62, 0x65, 0x6c, 0x6c, 0xe9]);
+    expect(decodeCsv(bytes.buffer)).toBe("Libellé");
+  });
+
+  it("reconnaît les virements d'épargne", () => {
+    expect(guessKind("VIR LIVRET A", -5000)).toBe("savings");
+    expect(guessKind("Virement épargne", -5000)).toBe("savings");
+    expect(guessKind("INTERETS LIVRET A", 5000)).toBe("income");
+    expect(guessKind("PELOUSE & CO", -5000)).toBe("expense");
+  });
+
+  it("ne marque comme doublons que les occurrences déjà connues", () => {
+    const row = { date: "2026-02-01", label: "Café", amount: -350, kind: "expense" as const };
+    expect(findDuplicates([row, row], [{ ...row, id: "1" }])).toEqual([true, false]);
+  });
+});
+
+describe("statistiques", () => {
+  const data: FinanceData = {
+    version: 1,
+    initialBalance: 10_000,
+    goals: [{ id: "g", name: "Vacances", target: 100_000, initial: 5_000 }],
+    transactions: [
+      { id: "1", date: "2026-02-01", label: "Salaire", amount: 200_000, kind: "income" },
+      { id: "2", date: "2026-02-02", label: "Loyer", amount: -80_000, kind: "expense" },
+      { id: "3", date: "2026-02-03", label: "Épargne", amount: -50_000, kind: "savings", goalId: "g" },
+      { id: "4", date: "2026-02-04", label: "Retrait", amount: 10_000, kind: "savings", goalId: "g" },
+    ],
+  };
+
+  it("un virement d'épargne ne change pas le solde total", () => {
+    expect(balances(data)).toEqual({ checking: 90_000, savings: 45_000, total: 135_000 });
+    expect(goalSaved(data.goals[0]!, data.transactions)).toBe(45_000);
+  });
+
+  it("calcule le taux d'épargne net du mois", () => {
+    expect(monthStats(data.transactions, "2026-02")).toMatchObject({ expenses: 80_000, savingsRate: 0.2 });
+    expect(monthStats(data.transactions, "2026-03").savingsRate).toBeNull();
+  });
+
+  it("passe les années", () => {
+    expect(shiftMonth("2026-01", -1)).toBe("2025-12");
+    expect(monthRange("2025-11", "2026-02")).toHaveLength(4);
+  });
+
+  it("valide les données stockées", () => {
+    expect(isFinanceData(data)).toBe(true);
+    expect(isFinanceData(defaultData())).toBe(true);
+    expect(isFinanceData({ ...data, transactions: [{ id: 1 }] })).toBe(false);
+  });
+});
