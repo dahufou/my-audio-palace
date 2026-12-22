@@ -1,9 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { applyImport, type ImportPlan } from "./lib/import";
 import { attachTransfers } from "./lib/savings";
 import { SyncStore } from "./lib/sync";
 import type { Account, FinanceData, Goal, SavingsAccount, Transaction } from "./lib/types";
 
-const newId = () =>
+export const newId = () =>
   // randomUUID n'existe qu'en contexte sécurisé (https ou localhost).
   crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
@@ -49,18 +50,17 @@ export function useFinance() {
     login: store.login,
     logout: store.logout,
     replaceAll: (data: FinanceData) => update(() => data),
-    /** `counterparts` : opérations d'autres comptes reconnues comme l'autre côté d'un virement ajouté. */
-    addTransactions: (items: Omit<Transaction, "id">[], counterparts: string[] = []) => {
+    addTransactions: (items: Omit<Transaction, "id">[]) => {
       const added = items.map((t) => ({ ...t, id: newId() }));
-      const paired = new Set(counterparts);
       update((d) => ({
         ...d,
         transactions: addMissing(
-          d.transactions.map((t) => (paired.has(t.id) ? { ...t, kind: "transfer" as const } : t)),
+          d.transactions,
           added.map((t) => withAccount(d, t)),
         ),
       }));
     },
+    importPlan: (plan: ImportPlan) => update((d) => attachTransfers(applyImport(d, plan))),
     updateTransaction: (id: string, item: Omit<Transaction, "id">) =>
       update((d) => ({
         ...d,

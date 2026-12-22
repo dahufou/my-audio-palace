@@ -49,7 +49,12 @@ export function isFinanceData(v: unknown): v is FinanceData {
         isValidDate(t.date) &&
         typeof t.label === "string" &&
         isCents(t.amount) &&
-        (t.kind === "income" || t.kind === "expense" || t.kind === "savings" || t.kind === "transfer") &&
+        (t.kind === "income" ||
+          t.kind === "expense" ||
+          t.kind === "savings" ||
+          t.kind === "transfer" ||
+          t.kind === "card") &&
+        (t.card === undefined || t.card === true) &&
         // Un livret ou un objectif supprimé entre-temps est simplement ignoré.
         isOptionalId(t.goalId) &&
         isOptionalId(t.savingsId),

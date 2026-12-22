@@ -12,6 +12,10 @@ const KEYWORDS: [SavingsType, RegExp][] = [
   ["pea", /\bpea\b/],
 ];
 
+export const guessSavingsType = (text: string): SavingsType | undefined =>
+  KEYWORDS.find(([, pattern]) => pattern.test(normalize(text)))?.[0] ??
+  (/\blivret\b/.test(normalize(text)) ? "livret" : undefined);
+
 /** Déduit du libellé le livret concerné, seulement s'il n'y a qu'une réponse possible. */
 export function guessSavings(label: string, savings: SavingsAccount[]): string | undefined {
   const text = normalize(label);

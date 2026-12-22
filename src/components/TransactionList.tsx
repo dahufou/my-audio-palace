@@ -2,7 +2,13 @@ import { Pencil, Trash2 } from "lucide-react";
 import { formatDay, formatMonth, formatSigned } from "../lib/format";
 import { KIND_LABELS, type Account, type Goal, type SavingsAccount, type Transaction } from "../lib/types";
 
-const DOT = { income: "bg-income", expense: "bg-expense", savings: "bg-savings", transfer: "bg-muted" };
+const DOT = {
+  income: "bg-income",
+  expense: "bg-expense",
+  savings: "bg-savings",
+  transfer: "bg-muted",
+  card: "bg-muted",
+};
 
 export function TransactionList({
   month,
@@ -43,7 +49,7 @@ export function TransactionList({
               <p className="text-sm font-medium break-words">{t.label}</p>
               <p className="text-sm text-muted">
                 {formatDay(t.date)}, {accounts.length > 1 && `${accountNames.get(t.accountId)}, `}
-                {KIND_LABELS[t.kind].toLowerCase()}
+                {t.card ? "achat par carte" : KIND_LABELS[t.kind].toLowerCase()}
                 {t.kind === "savings" && detail(t) && ` (${detail(t)})`}
               </p>
             </div>

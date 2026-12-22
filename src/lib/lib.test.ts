@@ -37,9 +37,11 @@ describe("parseDate", () => {
   ])("%s", (raw, iso) => expect(parseDate(raw)).toBe(iso));
 });
 
+const parseOne = (text: string) => parseCsv(text)[0]!;
+
 describe("parseCsv", () => {
   it("lit un export français avec préambule et BOM", () => {
-    const { rows, errors } = parseCsv(
+    const { rows, errors } = parseOne(
       '\uFEFFCompte n° 123\r\n\r\nDate;Libellé;Montant\r\n01/02/2026;"CB; CAFÉ";-3,50\r\n02/02/2026;SALAIRE;2 000,00\r\n',
     );
     expect(errors).toEqual([]);
@@ -50,17 +52,17 @@ describe("parseCsv", () => {
   });
 
   it("accepte la virgule comme séparateur et un autre ordre de colonnes", () => {
-    expect(parseCsv('Montant,Date,Libelle\n"-12,50",2026-01-03,Pain').rows[0]).toMatchObject({ amount: -1250 });
+    expect(parseOne('Montant,Date,Libelle\n"-12,50",2026-01-03,Pain').rows[0]).toMatchObject({ amount: -1250 });
   });
 
   it("signale les lignes fautives au lieu de les tronquer", () => {
-    const { rows, errors } = parseCsv("Date,Libellé,Montant\n01/02/2026,Courses,-12,50\nhier,X,-1\n01/02/2026,Y,-1");
+    const { rows, errors } = parseOne("Date,Libellé,Montant\n01/02/2026,Courses,-12,50\nhier,X,-1\n01/02/2026,Y,-1");
     expect(rows).toHaveLength(1);
     expect(errors.map((e) => e.line)).toEqual([2, 3]);
   });
 
   it("lit les colonnes Débit et Crédit, avec ou sans signe", () => {
-    const { rows, errors } = parseCsv(
+    const { rows, errors } = parseOne(
       'Solde au 05/12/2026;1 000,00 €\n\nDate;Libellé;Débit euros;Crédit euros;\n01/12/2026;"CB\n  PAIN";3,50;;\n02/12/2026;VIR;;20,00;\n03/12/2026;GAZ;-40,00;;\n04/12/2026;X;1,00;2,00;\n',
     );
     expect(rows.map((r) => [r.label, r.amount])).toEqual([
@@ -74,12 +76,18 @@ describe("parseCsv", () => {
   it("lit les titres de colonnes en anglais", () => {
     const text =
       'dateOp;dateVal;label;category;amount;accountbalance\n2026-12-01;2026-12-02;"CARTE";Courses;-12,50;99.10';
-    expect(parseCsv(text).rows).toMatchObject([{ date: "2026-12-01", label: "CARTE", amount: -1250 }]);
+    expect(parseOne(text).rows).toMatchObject([{ date: "2026-12-01", label: "CARTE", amount: -1250 }]);
   });
 
-  it("refuse un fichier regroupant plusieurs comptes", () => {
-    const one = "Date;Libellé;Montant\n01/12/2026;A;-1\n";
-    expect(() => parseCsv(one + one)).toThrow(/plusieurs comptes/);
+  it("sépare les comptes placés à la suite dans un même fichier, avec leur solde", () => {
+    const one = (name: string, solde: string) =>
+      `${name}\nSolde au 05/12/2026 ${solde} €\n\nDate;Libellé;Débit euros;Crédit euros\n01/12/2026;A;1,00;\n`;
+    const results = parseCsv(one("Compte de Dépôt", "1 234,56") + "\n" + one("Livret A", "-10,00"));
+    expect(results).toMatchObject([
+      { closing: 123_456, opening: 123_556, closingDate: "2026-12-05", errors: [], layout: "Crédit Agricole" },
+      { closing: -1000, errors: [] },
+    ]);
+    expect(results[1]!.title).toContain("livret a");
   });
 
   it("refuse un fichier sans les colonnes attendues", () => {

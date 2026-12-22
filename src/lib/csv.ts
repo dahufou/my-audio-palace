@@ -13,6 +13,14 @@ export interface CsvRow {
 export interface CsvResult {
   rows: CsvRow[];
   errors: { line: number; reason: string }[];
+  /** Texte placé avant les titres de colonnes, sans accents ni majuscules. */
+  title?: string;
+  /** Banque reconnue à ses titres de colonnes. */
+  layout?: "Crédit Agricole" | "Boursorama";
+  /** Soldes avant et après les opérations du relevé, en centimes. */
+  opening?: number;
+  closing?: number;
+  closingDate?: string;
   /** Comparaison avec les soldes imprimés, pour un relevé PDF. */
   check?: { ok: boolean; message: string; structure?: Structure };
 }
@@ -59,34 +67,73 @@ export function decodeCsv(bytes: ArrayBuffer): string {
   }
 }
 
-export function parseCsv(text: string): CsvResult {
+export function parseCsv(text: string): CsvResult[] {
   const tables = [";", ",", "\t", "|"].map((delimiter) => Papa.parse<string[]>(text, { delimiter }).data);
   const table = tables.find((lines) => headerIndex(lines) >= 0);
   // Sans en-tête reconnu, on garde le découpage qui donne le plus de colonnes pour décrire le fichier.
   const width = (lines: string[][]) => lines.reduce((sum, cells) => sum + cells.length, 0);
-  return parseTable(table ?? tables.toSorted((a, b) => width(b) - width(a))[0]!, true);
+  return parseTables(table ?? tables.toSorted((a, b) => width(b) - width(a))[0]!, true);
 }
 
 /** Certaines banques placent des lignes d'information avant l'en-tête. */
 const headerIndex = (lines: string[][]) => lines.slice(0, 40).findIndex((cells) => findColumns(cells) !== null);
 
-/** `strictWidth` : refuse les lignes plus longues que l'en-tête, signe d'un CSV mal découpé. */
-export function parseTable(lines: string[][], strictWidth = false): CsvResult {
-  const header = headerIndex(lines);
-  const structure = () => lines.slice(0, 40).map((cells) => cells.map((text) => ({ text })));
-  if (header < 0)
+/**
+ * Lit chaque compte du tableau : une banque peut en mettre plusieurs à la suite, avec leurs titres.
+ * `strictWidth` : refuse les lignes plus longues que l'en-tête, signe d'un CSV mal découpé.
+ */
+export function parseTables(lines: string[][], strictWidth = false): CsvResult[] {
+  const first = headerIndex(lines);
+  if (first < 0)
     throw new StatementError(
       "Colonnes introuvables. Le fichier doit contenir une ligne d'en-tête avec Date, Libellé et Montant (ou Débit et Crédit).",
-      structure(),
+      lines.slice(0, 40).map((cells) => cells.map((text) => ({ text }))),
     );
-  const cols = findColumns(lines[header]!)!;
+  const headers = lines.flatMap((cells, i) => (i >= first && findColumns(cells) ? [i] : []));
+  let start = 0;
+  return headers.map((header, n) => {
+    const cols = findColumns(lines[header]!)!;
+    let end = headers[n + 1] ?? lines.length;
+    // Les lignes sans date juste avant l'en-tête suivant présentent le compte suivant.
+    if (n + 1 < headers.length) while (end > header + 1 && !parseDate(lines[end - 1]![cols.date] ?? "")) end--;
+    const result = readRows(lines, header, end, cols, strictWidth);
+    const intro = lines.slice(start, header);
+    start = end;
+    result.title = intro.map((cells) => normalize(cells.join(" ")).replace(/\s+/g, " ").trim()).join("\n");
+    const titles = lines[header]!.map(normalize);
+    if (titles.includes("debit euros") && titles.includes("credit euros")) result.layout = "Crédit Agricole";
+    if (titles.includes("dateop") && titles.includes("dateval")) result.layout = "Boursorama";
+    const balance = readBalance(intro);
+    if (balance) {
+      result.closing = balance.cents;
+      result.closingDate = balance.date;
+      // Avec une ligne illisible, le solde de départ calculé serait faux.
+      if (result.errors.length === 0) result.opening = balance.cents - result.rows.reduce((s, r) => s + r.amount, 0);
+    }
+    return result;
+  });
+}
+
+/** Ligne « Solde au 22/12/2026 : 1 234,56 € » placée avant le tableau. */
+function readBalance(intro: string[][]): { cents: number; date?: string } | undefined {
+  for (const cells of intro) {
+    const text = cells.join(" ").replace(/\s+/g, " ").trim();
+    if (!/^solde\b/.test(normalize(text))) continue;
+    const rest = text.replace(/\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/, "|");
+    const amount = /[-+]?\s?\d[\d\s.\u00a0\u202f]*(?:[.,]\d{1,2})?\s*(?:€|eur)?\s*$/i.exec(rest)?.[0];
+    const cents = amount === undefined ? null : parseAmount(amount.trim());
+    const date = /\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/.exec(text)?.[0];
+    if (cents !== null) return { cents, date: (date && parseDate(date)) || undefined };
+  }
+  return undefined;
+}
+
+function readRows(lines: string[][], header: number, end: number, cols: Columns, strictWidth: boolean): CsvResult {
   const result: CsvResult = { rows: [], errors: [] };
   const width = lines[header]!.length;
-  for (let i = header + 1; i < lines.length; i++) {
+  for (let i = header + 1; i < end; i++) {
     const cells = lines[i]!;
     if (cells.every((c) => !c.trim())) continue;
-    if (findColumns(cells))
-      throw new StatementError("Ce fichier contient plusieurs comptes ou cartes. Exportez-les un par un.", structure());
     const fail = (reason: string) => result.errors.push({ line: i + 1, reason });
 
     // Ex. "01/02/2026,Courses,-12,50" : sans ce contrôle, on importerait -12 €.

@@ -1,4 +1,4 @@
-export type Kind = "income" | "expense" | "savings" | "transfer";
+export type Kind = "income" | "expense" | "savings" | "transfer" | "card";
 
 export interface Account {
   id: string;
@@ -64,6 +64,8 @@ export interface Transaction {
   kind: Kind;
   /** Objectif alimenté, uniquement pour les virements d'épargne. */
   goalId?: string;
+  /** Achat par carte à débit différé : il ne touche le solde du compte qu'au prélèvement mensuel. */
+  card?: true;
   /** Livret concerné, uniquement pour les virements d'épargne. */
   savingsId?: string;
 }
@@ -93,4 +95,5 @@ export const KIND_LABELS: Record<Kind, string> = {
   expense: "Dépense",
   savings: "Virement d'épargne",
   transfer: "Virement entre comptes",
+  card: "Prélèvement de carte",
 };

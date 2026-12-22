@@ -1,7 +1,9 @@
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { readStatement } from "./statement";
+import { readStatements } from "./statement";
 import { anonymize, StatementError } from "./statementError";
+
+const readStatement = async (bytes: ArrayBuffer, name = "releve") => (await readStatements(name, bytes))[0]!;
 
 type Text = [x: number, y: number, text: string];
 
@@ -90,6 +92,34 @@ describe("relevé PDF", () => {
   });
 });
 
+describe("relevé de carte", () => {
+  it("lit une seule colonne Montant, remet les achats en négatif et contrôle le total", async () => {
+    const result = await readStatement(
+      pdf([
+        [40, 800, "Relevé de carte à débit différé"],
+        [40, 700, "Date"],
+        [120, 700, "Libellé"],
+        [500, 700, "Montant"],
+        ...([
+          [40, 680, "02/12/2026"],
+          [120, 680, "SUPERMARCHE"],
+          [505, 680, "50,00"],
+        ] as Text[]),
+        ...([
+          [40, 660, "03/12/2026"],
+          [120, 660, "ESSENCE"],
+          [505, 660, "30,00"],
+        ] as Text[]),
+        [120, 640, "Total à débiter"],
+        [505, 640, "80,00"],
+        [40, 40, "BOURSORAMA S.A."],
+      ]),
+    );
+    expect(result).toMatchObject({ type: "card", bank: "Boursorama", check: { ok: true } });
+    expect(result.rows.map((r) => r.amount)).toEqual([-5000, -3000]);
+  });
+});
+
 describe("relevé Excel", () => {
   const xlsx = (rows: string) =>
     zipSync({
@@ -126,6 +156,18 @@ describe("relevé Excel", () => {
       { date: "2026-12-02", label: "VIR SALAIRE", amount: 210_000, kind: "income" },
     ]);
   });
+});
+
+it("distingue compte, carte et livret", async () => {
+  const type = async (title: string, name = "export.csv") =>
+    (await readStatement(new TextEncoder().encode(`${title}\nDate;Libellé;Montant\n01/12/2026;A;-1`).buffer, name))
+      .type;
+  expect(await type("Compte de Dépôt carte n° 0000")).toBe("account");
+  expect(await type("Relevé de compte", "carte.csv")).toBe("account");
+  expect(await type("Carte Visa n° 0000")).toBe("card");
+  expect(await type("Encours carte à débit différé du compte courant")).toBe("card");
+  expect(await type("", "releve-carte-decembre.csv")).toBe("card");
+  expect(await type("Livret A n° 0000")).toBe("savings");
 });
 
 it("anonymise tout sauf les titres de colonnes", async () => {

@@ -1,134 +1,220 @@
-import { useState } from "react";
-import { findDuplicates, findTransfers, type CsvResult, type CsvRow } from "../lib/csv";
-import { formatDay, formatSigned } from "../lib/format";
-import { guessSavings } from "../lib/savings";
-import { KIND_LABELS, type Account, type Kind, type SavingsAccount, type Transaction } from "../lib/types";
-import { Field, Modal } from "./Modal";
+import { useMemo, useState } from "react";
+import { formatDay, formatMoney, formatSigned } from "../lib/format";
+import {
+  accountOf,
+  guessDestination,
+  newAccountId,
+  owedAfter,
+  planImport,
+  type Destination,
+  type ImportFile,
+  type ImportPlan,
+  type PlannedRow,
+  type RowChange,
+} from "../lib/import";
+import type { Bank } from "../lib/statement";
+import { KIND_LABELS, SAVINGS_TYPES, type FinanceData, type Kind, type SavingsAccount } from "../lib/types";
+import { newId } from "../useFinance";
+import { Modal } from "./Modal";
 import { StructureHelp } from "./StructureHelp";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
+const BANKS: Bank[] = ["Crédit Agricole", "Boursorama"];
 
-interface Props {
-  fileName: string;
-  result: CsvResult;
-  accounts: Account[];
-  savings: SavingsAccount[];
-  existing: Transaction[];
-  onImport: (rows: Omit<Transaction, "id">[], counterparts: string[]) => void;
+export function ImportDialog({
+  files,
+  data,
+  onImport,
+  onClose,
+}: {
+  files: ImportFile[];
+  data: FinanceData;
+  onImport: (plan: ImportPlan) => void;
   onClose: () => void;
-}
+}) {
+  const [ids] = useState(() => files.map((f) => f.statement.rows.map(newId)));
+  const [destinations, setDestinations] = useState(() => files.map((f) => guessDestination(f, data)));
+  const [changes, setChanges] = useState(() => new Map<string, RowChange>());
+  const plan = useMemo(
+    () => planImport(data, files, destinations, changes, ids),
+    [data, files, destinations, changes, ids],
+  );
+  const owed = useMemo(() => owedAfter(data, plan), [data, plan]);
 
-export function ImportDialog({ defaultAccountId, ...props }: Props & { defaultAccountId: string }) {
-  const { accounts, onClose } = props;
-  const [accountId, setAccountId] = useState(defaultAccountId);
+  const patch = (id: string, change: RowChange) =>
+    setChanges((all) => new Map(all).set(id, { ...all.get(id), ...change }));
+  const newBanks = BANKS.filter((b) => destinations.some((d) => accountOf(d) === newAccountId(b)) || !hasBank(data, b));
+  const accounts = [
+    ...data.accounts.map((a) => ({ id: a.id, name: a.name })),
+    ...newBanks.map((b) => ({ id: newAccountId(b), name: `${b} (nouveau compte)` })),
+  ];
+  const undecided = destinations.includes("");
+  const count = plan.added.length;
+  const nothing = count === 0 && plan.savings.length === 0;
+
   return (
     <Modal title="Vérifier l'import" onClose={onClose} wide>
-      {accounts.length > 1 && (
-        <div className="mb-4 max-w-xs">
-          <Field label="Compte de ce relevé">
-            <select className="field" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
-              {!accountId && <option value="">Choisissez un compte</option>}
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </Field>
+      <ul className="space-y-3">
+        {files.map(({ name, statement }, f) => {
+          const { rows, note } = plan.files[f]!;
+          const dates = statement.rows.map((r) => r.date).sort();
+          const duplicates = rows.filter((r) => r.duplicate).length;
+          const saved =
+            destinations[f] === "savings" && plan.savings.find((s) => s.type === (statement.savingsType ?? "livret"));
+          return (
+            <li key={f} className="rounded-lg border border-line p-3 text-sm">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 basis-60">
+                  <p className="font-medium break-words">{name}</p>
+                  <p className="text-muted">
+                    {plural(statement.rows.length, "opération lue", "opérations lues")}
+                    {dates.length > 0 && `, du ${formatDay(dates[0]!)} au ${formatDay(dates.at(-1)!)}`}
+                    {duplicates > 0 && `, dont ${plural(duplicates, "déjà enregistrée", "déjà enregistrées")}`}
+                  </p>
+                </div>
+                <select
+                  aria-label={`Destination de ${name}`}
+                  className="field w-full sm:w-72"
+                  value={destinations[f]}
+                  onChange={(e) =>
+                    setDestinations((all) => all.map((d, i) => (i === f ? (e.target.value as Destination) : d)))
+                  }
+                >
+                  {!destinations[f] && <option value="">Choisissez un compte</option>}
+                  <optgroup label="Compte courant">
+                    {accounts.map((a) => (
+                      <option key={a.id} value={`account:${a.id}`}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Carte à débit différé">
+                    {accounts.map((a) => (
+                      <option key={a.id} value={`card:${a.id}`}>
+                        Carte de {a.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {statement.type === "savings" && statement.closing !== undefined && (
+                    <option value="savings">
+                      Mon épargne : {SAVINGS_TYPES[statement.savingsType ?? "livret"].label}
+                    </option>
+                  )}
+                  <option value="skip">Ne pas importer</option>
+                </select>
+              </div>
+              {note && <p className="mt-2">{note}</p>}
+              {saved && !note && (
+                <p className="mt-2">
+                  Solde enregistré : {formatMoney(saved.balance)} au {formatDay(saved.balanceDate)}. Les opérations du
+                  livret ne sont pas importées.
+                </p>
+              )}
+              {statement.check && destinations[f] !== "skip" && (
+                <div className={`mt-2 rounded-lg p-3 ${statement.check.ok ? "bg-page" : "bg-notice"}`}>
+                  <p>{statement.check.message}</p>
+                  {statement.check.structure && <StructureHelp structure={statement.check.structure} />}
+                </div>
+              )}
+              {statement.errors.length > 0 && destinations[f] !== "savings" && (
+                <details className="mt-2 rounded-lg bg-notice p-3">
+                  <summary>{plural(statement.errors.length, "ligne ignorée", "lignes ignorées")}</summary>
+                  <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto">
+                    {statement.errors.map((e) => (
+                      <li key={e.line}>
+                        Ligne {e.line} : {e.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {rows.length > 0 && (
+                <Rows
+                  key={destinations[f]}
+                  rows={rows}
+                  open={files.length === 1}
+                  card={destinations[f]!.startsWith("card:")}
+                  data={data}
+                  onChange={patch}
+                />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      {plan.accounts.length > 0 && (
+        <div className="mt-4 space-y-2 text-sm">
+          <h3 className="font-medium">Après l'import</h3>
+          {plan.accounts.map((a) => {
+            const gap = a.expected === undefined ? 0 : a.computed - a.expected;
+            const left = owed.get(a.id) ?? 0;
+            return (
+              <p key={a.id} className={`rounded-lg p-3 ${gap ? "bg-notice" : "bg-page"}`}>
+                {a.name} : {formatMoney(a.computed)}
+                {a.expected !== undefined && !gap && ", identique au solde de la banque"}
+                {gap !== 0 &&
+                  `, alors que la banque indique ${formatMoney(a.expected!)}. Il manque sans doute un relevé, ou des opérations sont en double`}
+                .{left > 0 && ` Achats par carte restant à prélever : ${formatMoney(left)}.`}
+              </p>
+            );
+          })}
         </div>
       )}
-      {/* Doublons et virements dépendent du compte : l'aperçu repart de zéro quand il change. */}
-      {accountId && <Preview key={accountId} accountId={accountId} {...props} />}
+
+      {undecided && (
+        <p className="mt-4 text-sm">Je n'ai pas reconnu tous les fichiers : choisissez un compte pour ceux-là.</p>
+      )}
+      <div className="mt-5 flex justify-end gap-2">
+        <button type="button" className="btn" onClick={onClose}>
+          Annuler
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={undecided || nothing}
+          onClick={() => onImport(plan)}
+        >
+          {nothing ? "Rien à importer" : count ? `Importer ${plural(count, "opération", "opérations")}` : "Importer"}
+        </button>
+      </div>
     </Modal>
   );
 }
 
-function Preview({
-  fileName,
-  result,
-  accounts,
-  savings,
-  accountId,
-  existing,
-  onImport,
-  onClose,
-}: Props & { accountId: string }) {
-  const [rows, setRows] = useState(() => {
-    const duplicates = findDuplicates(
-      result.rows,
-      existing.filter((t) => t.accountId === accountId),
-    );
-    const isNew = result.rows.map((_, i) => !duplicates[i]);
-    const matches = findTransfers(
-      result.rows.filter((_, i) => isNew[i]),
-      accountId,
-      existing,
-    );
-    return result.rows.map((row, i) => {
-      const match = isNew[i] ? matches.shift() : undefined;
-      const kind: Kind = match ? "transfer" : row.kind;
-      const savingsId = guessSavings(row.label, savings);
-      return { ...row, kind, match, savingsId, duplicate: !isNew[i], selected: isNew[i]! };
-    });
-  });
-  const selected = rows.filter((r) => r.selected);
-  const duplicateCount = rows.filter((r) => r.duplicate).length;
-  const patch = (index: number, change: { selected?: boolean; kind?: Kind; savingsId?: string }) =>
-    setRows((all) => all.map((r, i) => (i === index ? { ...r, ...change } : r)));
-  const accountNames = new Map(accounts.map((a) => [a.id, a.name]));
-  const kindsFor = (r: CsvRow): Kind[] => [
-    r.amount > 0 ? "income" : "expense",
-    "savings",
-    ...(accounts.length > 1 ? (["transfer"] as const) : []),
+const hasBank = (data: FinanceData, bank: Bank) => data.accounts.some((a) => a.name === bank);
+
+function Rows({
+  rows,
+  open: initiallyOpen,
+  card,
+  data,
+  onChange,
+}: {
+  rows: PlannedRow[];
+  open: boolean;
+  card: boolean;
+  data: FinanceData;
+  onChange: (id: string, change: RowChange) => void;
+}) {
+  // Un an de relevés fait des milliers de lignes : on ne les affiche qu'à la demande.
+  const [open, setOpen] = useState(initiallyOpen);
+  const accountNames = new Map(data.accounts.map((a) => [a.id, a.name]));
+  const kindsFor = (r: PlannedRow): Kind[] => [
+    ...new Set<Kind>([
+      r.amount > 0 ? "income" : "expense",
+      "savings",
+      ...(data.accounts.length > 1 ? (["transfer"] as const) : []),
+      ...(r.amount < 0 ? (["card"] as const) : []),
+      r.kind,
+    ]),
   ];
-
-  function submit() {
-    onImport(
-      selected.map(({ date, label, amount, kind, savingsId }) => ({
-        accountId,
-        date,
-        label,
-        amount,
-        kind,
-        savingsId: kind === "savings" ? savingsId : undefined,
-      })),
-      selected.flatMap((r) => (r.kind === "transfer" && r.match ? [r.match.id] : [])),
-    );
-  }
-
   return (
-    <>
-      <p className="text-sm break-words text-muted">
-        {fileName} : {plural(rows.length, "opération lue", "opérations lues")}. Le type est déduit du signe et du
-        libellé, corrigez-le si besoin.
-      </p>
-      {result.check && (
-        <div className={`mt-3 rounded-lg p-3 text-sm ${result.check.ok ? "bg-page" : "bg-notice"}`}>
-          <p>{result.check.message}</p>
-          {result.check.structure && <StructureHelp structure={result.check.structure} />}
-        </div>
-      )}
-      {duplicateCount > 0 && (
-        <p className="mt-2 text-sm">
-          {plural(duplicateCount, "opération déjà enregistrée, décochée", "opérations déjà enregistrées, décochées")}{" "}
-          pour éviter les doublons.
-        </p>
-      )}
-      {result.errors.length > 0 && (
-        <details className="mt-3 rounded-lg bg-notice p-3 text-sm">
-          <summary>{plural(result.errors.length, "ligne ignorée", "lignes ignorées")}</summary>
-          <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto">
-            {result.errors.map((e) => (
-              <li key={e.line}>
-                Ligne {e.line} : {e.reason}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {rows.length > 0 && (
-        <div className="mt-4 max-h-[50dvh] overflow-auto rounded-lg border border-line">
-          <table className="w-full text-sm">
+    <details className="mt-2" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Voir les opérations</summary>
+      {open && (
+        <div className="mt-2 max-h-[45dvh] overflow-auto rounded-lg border border-line">
+          <table className="w-full">
             <thead className="sticky top-0 bg-surface text-left text-muted shadow-[0_1px_0_var(--line)]">
               <tr>
                 <th className="w-10 p-3">
@@ -136,26 +222,26 @@ function Preview({
                     type="checkbox"
                     aria-label="Tout sélectionner"
                     className="size-4 align-middle"
-                    checked={selected.length === rows.length}
-                    onChange={(e) => setRows((all) => all.map((r) => ({ ...r, selected: e.target.checked })))}
+                    checked={rows.every((r) => r.selected)}
+                    onChange={(e) => rows.forEach((r) => onChange(r.id, { selected: e.target.checked }))}
                   />
                 </th>
                 <th className="p-3 font-medium">Date</th>
                 <th className="p-3 font-medium">Libellé</th>
-                <th className="p-3 font-medium">Type</th>
+                {!card && <th className="p-3 font-medium">Type</th>}
                 <th className="p-3 text-right font-medium">Montant</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {rows.map((r, i) => (
-                <tr key={i} className={r.selected ? "" : "text-muted"}>
+              {rows.map((r) => (
+                <tr key={r.id} className={r.selected ? "" : "text-muted"}>
                   <td className="px-3 py-1.5">
                     <input
                       type="checkbox"
                       aria-label={`Importer ${r.label}`}
                       className="size-4 align-middle"
                       checked={r.selected}
-                      onChange={(e) => patch(i, { selected: e.target.checked })}
+                      onChange={(e) => onChange(r.id, { selected: e.target.checked })}
                     />
                   </td>
                   <td className="px-3 py-1.5 whitespace-nowrap">{formatDay(r.date)}</td>
@@ -164,39 +250,34 @@ function Preview({
                     {r.duplicate && <span className="text-muted"> (déjà enregistrée)</span>}
                     {r.kind === "transfer" && r.match && (
                       <span className="block text-muted">
-                        Correspond à « {r.match.label} », {accountNames.get(r.match.accountId)}
+                        Correspond à « {r.match.label} »
+                        {accountNames.has(r.match.accountId) && `, ${accountNames.get(r.match.accountId)}`}
                       </span>
                     )}
                   </td>
-                  <td className="px-3 py-1.5">
-                    <select
-                      aria-label={`Type de ${r.label}`}
-                      className="field min-w-40"
-                      value={r.kind}
-                      onChange={(e) => patch(i, { kind: e.target.value as Kind })}
-                    >
-                      {kindsFor(r).map((k) => (
-                        <option key={k} value={k}>
-                          {KIND_LABELS[k]}
-                        </option>
-                      ))}
-                    </select>
-                    {r.kind === "savings" && savings.length > 0 && (
+                  {!card && (
+                    <td className="px-3 py-1.5">
                       <select
-                        aria-label={`Livret de ${r.label}`}
-                        className="field mt-1 min-w-40"
-                        value={r.savingsId ?? ""}
-                        onChange={(e) => patch(i, { savingsId: e.target.value || undefined })}
+                        aria-label={`Type de ${r.label}`}
+                        className="field min-w-40"
+                        value={r.kind}
+                        onChange={(e) => onChange(r.id, { kind: e.target.value as Kind })}
                       >
-                        <option value="">Livret non précisé</option>
-                        {savings.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
+                        {kindsFor(r).map((k) => (
+                          <option key={k} value={k}>
+                            {KIND_LABELS[k]}
                           </option>
                         ))}
                       </select>
-                    )}
-                  </td>
+                      {r.kind === "savings" && data.savings.length > 0 && (
+                        <SavingsSelect
+                          row={r}
+                          savings={data.savings}
+                          onChange={(savingsId) => onChange(r.id, { savingsId })}
+                        />
+                      )}
+                    </td>
+                  )}
                   <td className="px-3 py-1.5 text-right whitespace-nowrap">{formatSigned(r.amount)}</td>
                 </tr>
               ))}
@@ -204,14 +285,32 @@ function Preview({
           </table>
         </div>
       )}
-      <div className="mt-5 flex justify-end gap-2">
-        <button type="button" className="btn" onClick={onClose}>
-          Annuler
-        </button>
-        <button type="button" className="btn btn-primary" disabled={selected.length === 0} onClick={submit}>
-          {selected.length ? `Importer ${plural(selected.length, "opération", "opérations")}` : "Rien à importer"}
-        </button>
-      </div>
-    </>
+    </details>
+  );
+}
+
+function SavingsSelect({
+  row,
+  savings,
+  onChange,
+}: {
+  row: PlannedRow;
+  savings: SavingsAccount[];
+  onChange: (id: string | undefined) => void;
+}) {
+  return (
+    <select
+      aria-label={`Livret de ${row.label}`}
+      className="field mt-1 min-w-40"
+      value={row.savingsId ?? ""}
+      onChange={(e) => onChange(e.target.value || undefined)}
+    >
+      <option value="">Livret non précisé</option>
+      {savings.map((s) => (
+        <option key={s.id} value={s.id}>
+          {s.name}
+        </option>
+      ))}
+    </select>
   );
 }

@@ -43,11 +43,15 @@ export function TransactionForm({
   const newTransfer = kind === "transfer" && !transaction;
   const kinds: Kind[] = ["expense", "income", "savings"];
   if (accounts.length > 1 || transaction?.kind === "transfer") kinds.push("transfer");
+  if (transaction && transaction.amount < 0 && !transaction.card) kinds.push("card");
   const accountOptions = accounts.map((a) => (
     <option key={a.id} value={a.id}>
       {a.name}
     </option>
   ));
+
+  // Un achat par carte reste une dépense ; un remboursement est une dépense négative.
+  const refund = Boolean(transaction?.card && transaction.amount > 0);
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -63,10 +67,11 @@ export function TransactionForm({
         { kind, date, label: text, amount: cents, accountId: toAccountId },
       ]);
     }
-    const positive = kind === "income" || (isMove && incoming);
+    const positive = kind === "income" || refund || (isMove && incoming);
     onSave([
       {
-        kind,
+        kind: transaction?.card ? "expense" : kind,
+        ...(transaction?.card && { card: true as const }),
         date,
         label: text,
         accountId,
@@ -80,20 +85,41 @@ export function TransactionForm({
   return (
     <Modal title={transaction ? "Modifier l'opération" : "Ajouter une opération"} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
-        <fieldset>
-          <legend className="mb-1 text-sm font-medium">Type</legend>
-          <div className={`grid gap-1 ${kinds.length > 3 ? "grid-cols-2" : "grid-cols-3"} rounded-lg bg-page p-1`}>
-            {kinds.map((k) => (
-              <label
-                key={k}
-                className="flex min-h-10 cursor-pointer items-center justify-center rounded-md px-2 text-center text-sm text-muted has-checked:bg-surface has-checked:font-medium has-checked:text-ink has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-income"
-              >
-                <input type="radio" name="kind" className="sr-only" checked={kind === k} onChange={() => setKind(k)} />
-                {k === "savings" ? "Épargne" : k === "transfer" ? "Entre comptes" : KIND_LABELS[k]}
-              </label>
-            ))}
-          </div>
-        </fieldset>
+        {transaction?.card ? (
+          <p className="text-sm text-muted">{refund ? "Remboursement" : "Achat"} par carte à débit différé.</p>
+        ) : (
+          <fieldset>
+            <legend className="mb-1 text-sm font-medium">Type</legend>
+            <div className={`grid gap-1 ${kinds.length > 3 ? "grid-cols-2" : "grid-cols-3"} rounded-lg bg-page p-1`}>
+              {kinds.map((k) => (
+                <label
+                  key={k}
+                  className="flex min-h-10 cursor-pointer items-center justify-center rounded-md px-2 text-center text-sm text-muted has-checked:bg-surface has-checked:font-medium has-checked:text-ink has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-income"
+                >
+                  <input
+                    type="radio"
+                    name="kind"
+                    className="sr-only"
+                    checked={kind === k}
+                    onChange={() => setKind(k)}
+                  />
+                  {k === "savings"
+                    ? "Épargne"
+                    : k === "transfer"
+                      ? "Entre comptes"
+                      : k === "card"
+                        ? "Débit carte"
+                        : KIND_LABELS[k]}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+        {kind === "card" && (
+          <p className="text-sm text-muted">
+            Règle les achats par carte déjà enregistrés un par un : seule la part sans détail compte comme dépense.
+          </p>
+        )}
         {(accounts.length > 1 || newTransfer) && (
           <Field label={newTransfer ? "Depuis le compte" : "Compte"}>
             <select className="field" value={accountId} onChange={(e) => setAccountId(e.target.value)}>

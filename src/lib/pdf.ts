@@ -72,10 +72,12 @@ function groupLines(pieces: (Cell & { y: number })[], page: number): PdfLine[] {
   });
 }
 
+/** Une colonne Débit et une colonne Crédit, ou une seule colonne Montant (relevés de carte). */
 interface Columns {
   debit: number;
   credit: number;
   label: number;
+  single: boolean;
 }
 
 /** Position du milieu d'un mot dans la ligne, même s'il partage sa cellule avec d'autres. */
@@ -88,9 +90,15 @@ function locate(line: PdfLine, word: string): number | undefined {
 }
 
 function readColumns(line: PdfLine): Columns | null {
-  const [date, label, debit, credit] = ["date", "libelle", "debit", "credit"].map((w) => locate(line, w));
-  if (date === undefined || label === undefined || debit === undefined || credit === undefined) return null;
-  return { debit, credit, label };
+  const [date, label, debit, credit, amount] = ["date", "libelle", "debit", "credit", "montant"].map((w) =>
+    locate(line, w),
+  );
+  if (date === undefined) return null;
+  if (label !== undefined && debit !== undefined && credit !== undefined)
+    return { debit, credit, label, single: false };
+  // Un titre de colonnes tient dans plusieurs cellules et ne contient aucun chiffre.
+  if (amount === undefined || amount < date || line.cells.length < 2 || /\d/.test(textOf(line))) return null;
+  return { debit: amount, credit: amount, label: label ?? date + 80, single: true };
 }
 
 /** Montant en fin de ligne, signé selon la colonne la plus proche ; null si la colonne est incertaine. */
@@ -101,6 +109,7 @@ function readAmount(line: PdfLine, columns: Columns): { cents: number | null; ce
   const start = cell.text.length - match[0].trimStart().length;
   const middle = cell.x + (cell.width * (start + cell.text.length)) / 2 / cell.text.length;
   if (middle < Math.min(columns.debit, columns.credit) - 60) return undefined;
+  if (columns.single) return { cents: parseAmount(match[1]!), cell, start };
   const [toDebit, toCredit] = [Math.abs(middle - columns.debit), Math.abs(middle - columns.credit)];
   const value = parseAmount(match[1]!);
   const sure = Math.abs(toDebit - toCredit) > Math.abs(columns.debit - columns.credit) * 0.2;
@@ -115,6 +124,8 @@ export function parsePdfLines(lines: PdfLine[]): CsvResult {
   let columns: Columns | null = null;
   let opening: number | undefined;
   let closing: number | undefined;
+  const title: string[] = [];
+  const totals: number[] = [];
   // Les libellés longs continuent sur les lignes suivantes, sans date ni montant.
   let open: { row: CsvResult["rows"][number]; page: number; y: number; labelX: number | undefined } | null = null;
 
@@ -125,8 +136,11 @@ export function parsePdfLines(lines: PdfLine[]): CsvResult {
       open = null;
       continue;
     }
-    if (!columns) continue;
     const text = textOf(line);
+    if (!columns) {
+      title.push(normalize(text));
+      continue;
+    }
     const plain = normalize(text);
     const amount = readAmount(line, columns);
 
@@ -141,6 +155,8 @@ export function parsePdfLines(lines: PdfLine[]): CsvResult {
       else throw severalAccounts(lines);
       continue;
     }
+
+    if (!DATE_START.test(text) && amount?.cents) totals.push(Math.abs(amount.cents));
 
     const start = DATE_START.exec(text);
     if (start) {
@@ -177,7 +193,7 @@ export function parsePdfLines(lines: PdfLine[]): CsvResult {
 
   if (!columns)
     throw new StatementError(
-      "Ce PDF n'a pas la forme attendue : colonnes Date, Libellé, Débit et Crédit introuvables.",
+      "Ce PDF n'a pas la forme attendue : colonnes Date, Libellé et Montant (ou Débit et Crédit) introuvables.",
       describe(lines),
     );
   if (result.rows.length === 0 && result.errors.length === 0)
@@ -186,7 +202,18 @@ export function parsePdfLines(lines: PdfLine[]): CsvResult {
   for (const row of result.rows) row.kind = guessKind(row.label, row.amount);
 
   const sum = result.rows.reduce((total, r) => total + r.amount, 0);
-  if (opening === undefined || closing === undefined)
+  result.opening = opening;
+  result.closing = closing;
+  // Seuls les titres comptent : l'en-tête d'un relevé contient aussi des adresses et des publicités.
+  result.title = title.filter((t) => /^(votre |vos )?(releve|extrait|carte|livret|compte)/.test(t)).join("\n");
+  if (lines.some((l) => !DATE_START.test(textOf(l)) && /boursorama|boursobank/.test(normalize(textOf(l)))))
+    result.layout = "Boursorama";
+  if ((opening === undefined || closing === undefined) && totals.includes(Math.abs(sum)))
+    result.check = {
+      ok: true,
+      message: `Contrôle réussi : le total du relevé, ${formatMoney(Math.abs(sum))}, est exact.`,
+    };
+  else if (opening === undefined || closing === undefined)
     result.check = {
       ok: false,
       message: `Les soldes du relevé n'ont pas été trouvés, l'import n'a donc pas pu être contrôlé. Total lu : ${formatSigned(sum)}.`,

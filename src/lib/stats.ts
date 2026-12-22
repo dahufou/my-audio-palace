@@ -1,3 +1,4 @@
+import { settleCards } from "./cards";
 import { savingsBalances } from "./savings";
 import type { FinanceData, Goal, Transaction } from "./types";
 
@@ -52,11 +53,15 @@ export function balances(data: FinanceData) {
   const byAccount = new Map(data.accounts.map((a) => [a.id, a.initial]));
   let transfers = 0;
   for (const t of data.transactions) {
+    if (t.card) continue;
     byAccount.set(t.accountId, (byAccount.get(t.accountId) ?? 0) + t.amount);
     if (t.kind === "transfer") transfers += t.amount;
   }
   const savings = savingsBalances(data);
-  const total = [...byAccount.values()].reduce((sum, b) => sum + b, savings.total);
+  /** Achats par carte pas encore prélevés, à déduire du solde. */
+  const cards = settleCards(data.transactions).owed;
+  const add = (sum: number, b: number) => sum + b;
+  const total = [...byAccount.values()].reduce(add, savings.total) - [...cards.values()].reduce(add, 0);
   // Les deux côtés d'un virement entre comptes s'annulent ; sinon il en manque un.
-  return { byAccount, savings, total, unmatchedTransfers: transfers };
+  return { byAccount, savings, cards, total, unmatchedTransfers: transfers };
 }
