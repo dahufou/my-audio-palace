@@ -58,11 +58,18 @@ case $(uname -m) in
   *) die "processeur non pris en charge : $(uname -m)." ;;
 esac
 mirror=https://nodejs.org/dist/latest-v24.x
-curl -fsSL "$mirror/SHASUMS256.txt" -o "$work/sums"
-archive=$(grep -oE "node-v[0-9.]+-linux-$arch\.tar\.gz" "$work/sums" | head -1)
+echo "Connexion à nodejs.org…"
+# Sans délai maximal, une connexion bloquée laisserait le script muet indéfiniment.
+curl -fsSL --connect-timeout 15 --max-time 60 "$mirror/SHASUMS256.txt" -o "$work/sums" ||
+  die "nodejs.org est injoignable depuis cette machine (réseau, DNS ou IPv6)."
+archive=$(grep -oE "node-v[0-9.]+-linux-$arch\.tar\.gz" "$work/sums" | head -1) ||
+  die "aucune version de Node trouvée pour $arch sur nodejs.org."
 version=$(sed -E 's/^node-(v[0-9.]+)-.*/\1/' <<<"$archive")
 if [[ "$("$APP_DIR/node/bin/node" -v 2>/dev/null || true)" != "$version" ]]; then
-  curl -fL --progress-bar "$mirror/$archive" -o "$work/$archive"
+  echo "Téléchargement de Node $version (environ 55 Mo)…"
+  # Abandonne si le débit reste sous 1 Ko/s pendant 30 secondes.
+  curl -fL --progress-bar --connect-timeout 15 --speed-limit 1024 --speed-time 30 "$mirror/$archive" -o "$work/$archive" ||
+    die "le téléchargement de Node a échoué. Relancez le script."
   (cd "$work" && grep " $archive\$" sums | sha256sum --check --quiet)
   mkdir -p "$APP_DIR" "$work/node"
   tar -xzf "$work/$archive" -C "$work/node" --strip-components=1 --no-same-owner
