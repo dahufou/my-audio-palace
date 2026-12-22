@@ -1,5 +1,5 @@
 import Papa from "papaparse";
-import { parseAmount, parseDate } from "./format";
+import { normalize, parseAmount, parseDate } from "./format";
 import type { Kind, Transaction } from "./types";
 
 export interface CsvRow {
@@ -13,14 +13,6 @@ export interface CsvResult {
   rows: CsvRow[];
   errors: { line: number; reason: string }[];
 }
-
-const normalize = (s: string) =>
-  s
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .replace(/^\uFEFF/, "")
-    .trim()
-    .toLowerCase();
 
 const HEADERS = {
   date: ["date", "date operation", "date d'operation", "date de l'operation", "date comptable"],

@@ -1,25 +1,27 @@
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { formatMoney, formatPercent } from "../lib/format";
 import { goalSaved } from "../lib/stats";
-import type { Goal, Transaction } from "../lib/types";
+import type { Goal, SavingsAccount, Transaction } from "../lib/types";
 
 export function Goals({
   goals,
   transactions,
-  totalSavings,
+  savings,
+  savingsBalances,
   onAdd,
   onEdit,
   onDelete,
 }: {
   goals: Goal[];
   transactions: Transaction[];
-  totalSavings: number;
+  savings: SavingsAccount[];
+  savingsBalances: Map<string, number>;
   onAdd: () => void;
   onEdit: (g: Goal) => void;
   onDelete: (g: Goal) => void;
 }) {
-  const items = goals.map((goal) => ({ goal, saved: goalSaved(goal, transactions) }));
-  const unassigned = totalSavings - items.reduce((sum, i) => sum + i.saved, 0);
+  const items = goals.map((goal) => ({ goal, saved: goalSaved(goal, transactions, savingsBalances) }));
+  const savingsNames = new Map(savings.map((x) => [x.id, x.name]));
 
   return (
     <section className="card" aria-labelledby="goals-title">
@@ -74,16 +76,13 @@ export function Goals({
                 </span>
                 <span className="font-medium">{ratio >= 1 ? "Objectif atteint" : formatPercent(ratio)}</span>
               </div>
+              {goal.savingsId && savingsNames.has(goal.savingsId) && (
+                <p className="text-sm text-muted">Suit le solde de {savingsNames.get(goal.savingsId)}</p>
+              )}
             </li>
           );
         })}
       </ul>
-      {unassigned !== 0 && (
-        <p className="mt-4 border-t border-line pt-4 text-sm text-muted">
-          Épargne sans objectif : <span className="text-ink">{formatMoney(unassigned)}</span>. Modifiez un virement pour
-          l'affecter.
-        </p>
-      )}
     </section>
   );
 }

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { findDuplicates, findTransfers, type CsvResult, type CsvRow } from "../lib/csv";
 import { formatDay, formatSigned } from "../lib/format";
-import { KIND_LABELS, type Account, type Kind, type Transaction } from "../lib/types";
+import { guessSavings } from "../lib/savings";
+import { KIND_LABELS, type Account, type Kind, type SavingsAccount, type Transaction } from "../lib/types";
 import { Field, Modal } from "./Modal";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
@@ -10,6 +11,7 @@ interface Props {
   fileName: string;
   result: CsvResult;
   accounts: Account[];
+  savings: SavingsAccount[];
   existing: Transaction[];
   onImport: (rows: Omit<Transaction, "id">[], counterparts: string[]) => void;
   onClose: () => void;
@@ -44,6 +46,7 @@ function Preview({
   fileName,
   result,
   accounts,
+  savings,
   accountId,
   existing,
   onImport,
@@ -63,12 +66,13 @@ function Preview({
     return result.rows.map((row, i) => {
       const match = isNew[i] ? matches.shift() : undefined;
       const kind: Kind = match ? "transfer" : row.kind;
-      return { ...row, kind, match, duplicate: !isNew[i], selected: isNew[i]! };
+      const savingsId = guessSavings(row.label, savings);
+      return { ...row, kind, match, savingsId, duplicate: !isNew[i], selected: isNew[i]! };
     });
   });
   const selected = rows.filter((r) => r.selected);
   const duplicateCount = rows.filter((r) => r.duplicate).length;
-  const patch = (index: number, change: { selected?: boolean; kind?: Kind }) =>
+  const patch = (index: number, change: { selected?: boolean; kind?: Kind; savingsId?: string }) =>
     setRows((all) => all.map((r, i) => (i === index ? { ...r, ...change } : r)));
   const accountNames = new Map(accounts.map((a) => [a.id, a.name]));
   const kindsFor = (r: CsvRow): Kind[] => [
@@ -79,7 +83,14 @@ function Preview({
 
   function submit() {
     onImport(
-      selected.map(({ date, label, amount, kind }) => ({ accountId, date, label, amount, kind })),
+      selected.map(({ date, label, amount, kind, savingsId }) => ({
+        accountId,
+        date,
+        label,
+        amount,
+        kind,
+        savingsId: kind === "savings" ? savingsId : undefined,
+      })),
       selected.flatMap((r) => (r.kind === "transfer" && r.match ? [r.match.id] : [])),
     );
   }
@@ -163,6 +174,21 @@ function Preview({
                         </option>
                       ))}
                     </select>
+                    {r.kind === "savings" && savings.length > 0 && (
+                      <select
+                        aria-label={`Livret de ${r.label}`}
+                        className="field mt-1 min-w-40"
+                        value={r.savingsId ?? ""}
+                        onChange={(e) => patch(i, { savingsId: e.target.value || undefined })}
+                      >
+                        <option value="">Livret non précisé</option>
+                        {savings.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </td>
                   <td className="px-3 py-1.5 text-right whitespace-nowrap">{formatSigned(r.amount)}</td>
                 </tr>

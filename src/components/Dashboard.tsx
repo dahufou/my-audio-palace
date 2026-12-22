@@ -10,19 +10,22 @@ import { TransactionList } from "./TransactionList";
 import { decodeCsv, parseCsv, type CsvResult } from "../lib/csv";
 import { formatMoney, formatMonth, formatPercent, formatSigned, today } from "../lib/format";
 import { balances, monthOf, monthRange, monthStats, shiftMonth } from "../lib/stats";
-import type { Account, Goal, Transaction } from "../lib/types";
+import type { Account, Goal, SavingsAccount, Transaction } from "../lib/types";
 import type { Finance } from "../useFinance";
+import { Savings } from "./Savings";
+import { SavingsForm } from "./SavingsForm";
 import { DataDialog } from "./DataDialog";
 
 type Dialog =
   | { type: "transaction"; transaction?: Transaction }
   | { type: "goal"; goal?: Goal }
   | { type: "account"; account?: Account }
+  | { type: "savings"; account?: SavingsAccount }
   | { type: "data" }
   | { type: "import"; fileName: string; result: CsvResult };
 
 export function Dashboard({ finance }: { finance: Finance }) {
-  const { transactions, goals, accounts } = finance.data;
+  const { transactions, goals, accounts, savings } = finance.data;
   const [filter, setFilter] = useState("");
   // Le compte filtré a pu être supprimé, y compris depuis un autre appareil.
   const accountFilter = accounts.length > 1 && accounts.some((a) => a.id === filter) ? filter : "";
@@ -73,11 +76,15 @@ export function Dashboard({ finance }: { finance: Finance }) {
     close();
   }
 
+  function deleteSavings(s: SavingsAccount) {
+    if (!confirm(`Supprimer « ${s.name} » ? Son solde ne comptera plus. Ses virements sont conservés, sans livret.`))
+      return;
+    finance.deleteSavings(s.id);
+    close();
+  }
+
   function deleteGoal(g: Goal) {
-    const initial = g.initial
-      ? ` Les ${formatMoney(g.initial)} déjà épargnés avant le suivi seront retirés du solde.`
-      : "";
-    if (confirm(`Supprimer l'objectif « ${g.name} » ? Ses virements sont conservés, sans objectif.${initial}`))
+    if (confirm(`Supprimer l'objectif « ${g.name} » ? Votre épargne et vos virements sont conservés.`))
       finance.deleteGoal(g.id);
   }
 
@@ -147,7 +154,7 @@ export function Dashboard({ finance }: { finance: Finance }) {
               ))}
               <li className="flex min-h-11 items-center gap-2 pr-10">
                 <span className="flex-1">Épargne</span>
-                <span className="font-medium whitespace-nowrap">{formatMoney(total.savings)}</span>
+                <span className="font-medium whitespace-nowrap">{formatMoney(total.savings.total)}</span>
               </li>
             </ul>
             {total.unmatchedTransfers !== 0 && (
@@ -236,20 +243,30 @@ export function Dashboard({ finance }: { finance: Finance }) {
             month={month}
             transactions={visible.filter((t) => monthOf(t) === month)}
             accounts={accounts}
+            savings={savings}
             goals={goals}
             onEdit={(transaction) => setDialog({ type: "transaction", transaction })}
             onDelete={deleteTransaction}
           />
         </div>
 
-        <Goals
-          goals={goals}
-          transactions={transactions}
-          totalSavings={total.savings}
-          onAdd={() => setDialog({ type: "goal" })}
-          onEdit={(goal) => setDialog({ type: "goal", goal })}
-          onDelete={deleteGoal}
-        />
+        <div className="grid min-w-0 gap-5">
+          <Savings
+            accounts={savings}
+            balances={total.savings}
+            onAdd={() => setDialog({ type: "savings" })}
+            onEdit={(account) => setDialog({ type: "savings", account })}
+          />
+          <Goals
+            goals={goals}
+            transactions={transactions}
+            savings={savings}
+            savingsBalances={total.savings.byId}
+            onAdd={() => setDialog({ type: "goal" })}
+            onEdit={(goal) => setDialog({ type: "goal", goal })}
+            onDelete={deleteGoal}
+          />
+        </div>
       </main>
 
       {dialog?.type === "transaction" && (
@@ -258,6 +275,7 @@ export function Dashboard({ finance }: { finance: Finance }) {
           accounts={accounts}
           defaultAccountId={accountFilter || accounts[0]!.id}
           goals={goals}
+          savings={savings}
           onClose={close}
           onSave={(items) => {
             if (dialog.transaction) finance.updateTransaction(dialog.transaction.id, items[0]!);
@@ -270,6 +288,7 @@ export function Dashboard({ finance }: { finance: Finance }) {
       {dialog?.type === "goal" && (
         <GoalForm
           goal={dialog.goal}
+          savings={savings.filter((s) => !goals.some((g) => g.id !== dialog.goal?.id && g.savingsId === s.id))}
           onClose={close}
           onSave={(g) => {
             finance.saveGoal(g, dialog.goal?.id);
@@ -288,12 +307,25 @@ export function Dashboard({ finance }: { finance: Finance }) {
           onDelete={dialog.account && accounts.length > 1 ? () => deleteAccount(dialog.account!) : undefined}
         />
       )}
+      {dialog?.type === "savings" && (
+        <SavingsForm
+          account={dialog.account}
+          currentBalance={dialog.account && total.savings.byId.get(dialog.account.id)}
+          onClose={close}
+          onSave={(s) => {
+            finance.saveSavings(s, dialog.account?.id);
+            close();
+          }}
+          onDelete={dialog.account && (() => deleteSavings(dialog.account!))}
+        />
+      )}
       {dialog?.type === "data" && <DataDialog finance={finance} onClose={close} />}
       {dialog?.type === "import" && (
         <ImportDialog
           fileName={dialog.fileName}
           result={dialog.result}
           accounts={accounts}
+          savings={savings}
           defaultAccountId={accounts.length === 1 ? accounts[0]!.id : accountFilter}
           existing={transactions}
           onClose={close}

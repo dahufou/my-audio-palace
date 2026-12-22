@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { attachTransfers } from "./lib/savings";
 import { SyncStore } from "./lib/sync";
-import type { Account, FinanceData, Goal, Transaction } from "./lib/types";
+import type { Account, FinanceData, Goal, SavingsAccount, Transaction } from "./lib/types";
 
 const newId = () =>
   // randomUUID n'existe qu'en contexte sécurisé (https ou localhost).
@@ -87,6 +88,22 @@ export function useFinance() {
         accounts: id ? d.accounts.map((a) => (a.id === id ? saved : a)) : addMissing(d.accounts, [saved]),
       }));
     },
+    saveSavings: (account: Omit<SavingsAccount, "id">, id?: string) => {
+      const saved = { ...account, id: id ?? newId() };
+      update((d) =>
+        attachTransfers({
+          ...d,
+          savings: id ? d.savings.map((s) => (s.id === id ? saved : s)) : addMissing(d.savings, [saved]),
+        }),
+      );
+    },
+    deleteSavings: (id: string) =>
+      update((d) => ({
+        ...d,
+        savings: d.savings.filter((s) => s.id !== id),
+        transactions: d.transactions.map((t) => (t.savingsId === id ? { ...t, savingsId: undefined } : t)),
+        goals: d.goals.map((g) => (g.savingsId === id ? { ...g, savingsId: undefined } : g)),
+      })),
     deleteAccount: (id: string) =>
       update((d) =>
         d.accounts.some((a) => a.id !== id)

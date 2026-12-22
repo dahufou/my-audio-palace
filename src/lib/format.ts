@@ -46,6 +46,9 @@ export function today(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+export const shiftDay = (iso: string, days: number) =>
+  new Date(Date.parse(iso) + days * 86_400_000).toISOString().slice(0, 10);
+
 /** Vérifie qu'une date AAAA-MM-JJ existe et reste dans une plage plausible. */
 export function isValidDate(iso: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
@@ -78,3 +81,12 @@ const monthShort = new Intl.DateTimeFormat("fr-FR", { month: "short", year: "2-d
 export const formatDay = (iso: string) => day.format(utc(iso));
 export const formatMonth = (month: string) => monthLong.format(utc(`${month}-01`));
 export const formatMonthShort = (month: string) => monthShort.format(utc(`${month}-01`));
+
+/** Texte comparable : sans accents, ni majuscules, ni marque d'encodage. */
+export const normalize = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .replace(/^\uFEFF/, "")
+    .trim()
+    .toLowerCase();

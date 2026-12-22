@@ -132,7 +132,8 @@ describe("données", () => {
     expect(await res.json()).toMatchObject({
       revision: 7,
       data: {
-        version: 2,
+        version: 3,
+        savings: [],
         accounts: [{ id: "compte-principal", initial: 500 }],
         transactions: [{ ...t, accountId: "compte-principal" }],
       },

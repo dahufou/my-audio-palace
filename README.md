@@ -71,4 +71,12 @@ Colonnes attendues : `Date`, `Libellé`, `Montant` (négatif pour une dépense).
 - Chaque compte courant a son nom et son solde de départ. Le compte du relevé se choisit au moment de l'import.
 - Un virement entre deux comptes n'est ni un revenu ni une dépense. À l'import, il est reconnu si l'autre compte
   contient une opération de montant opposé, à trois jours près, et si les deux libellés mentionnent un virement.
-- Les livrets ne s'importent pas : ils se suivent avec les virements d'épargne et les objectifs.
+
+## Livrets et placements
+
+- « Mon épargne » liste chaque livret avec son solde à une date donnée. Leurs relevés ne s'importent pas.
+- Seuls les virements postérieurs à cette date modifient le solde. Pour ajouter des intérêts, il suffit de saisir le
+  nouveau solde : ils ne comptent pas comme revenus.
+- À l'import, le livret est déduit du libellé (nom du livret, « Livret A », « LDD », « PEL »…).
+- Un objectif suit soit le solde entier d'un livret, soit les virements qu'on lui affecte.
+- Les plafonds des livrets réglementés se trouvent dans `src/lib/types.ts`.
