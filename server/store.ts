@@ -1,6 +1,6 @@
 import { access, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { isFinanceData } from "../src/lib/data.ts";
+import { readFinanceData } from "../src/lib/data.ts";
 import { today } from "../src/lib/format.ts";
 import type { FinanceData } from "../src/lib/types.ts";
 import { writeAtomic } from "./files.ts";
@@ -74,10 +74,11 @@ async function read(path: string): Promise<Saved> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { revision: 0, data: null };
     throw error;
   }
-  const saved = JSON.parse(text) as Saved;
+  const saved = JSON.parse(text) as { revision: number; data: unknown };
+  const data = readFinanceData(saved.data);
   // Mieux vaut refuser de démarrer que repartir de zéro et écraser un fichier abîmé.
-  if (!Number.isSafeInteger(saved.revision) || !isFinanceData(saved.data)) {
+  if (!Number.isSafeInteger(saved.revision) || data === null) {
     throw new Error(`${path} est illisible. Remplacez-le par une copie du dossier de sauvegarde.`);
   }
-  return saved;
+  return { revision: saved.revision, data };
 }

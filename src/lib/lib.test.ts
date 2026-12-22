@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeCsv, findDuplicates, guessKind, parseCsv } from "./csv";
+import { decodeCsv, findDuplicates, findTransfers, guessKind, parseCsv } from "./csv";
 import { parseAmount, parseDate } from "./format";
 import { balances, goalSaved, monthRange, monthStats, shiftMonth } from "./stats";
 import { defaultData, isFinanceData, parseBackup } from "./data";
@@ -76,31 +76,77 @@ describe("parseCsv", () => {
 
   it("ne marque comme doublons que les occurrences déjà connues", () => {
     const row = { date: "2026-02-01", label: "Café", amount: -350, kind: "expense" as const };
-    expect(findDuplicates([row, row], [{ ...row, id: "1" }])).toEqual([true, false]);
+    expect(findDuplicates([row, row], [{ ...row, id: "1", accountId: "a" }])).toEqual([true, false]);
+  });
+});
+
+describe("findTransfers", () => {
+  const tx = (id: string, change: object) => ({
+    ...{ id, accountId: "a", date: "2026-02-01", label: "VIR COMPTE JOINT", amount: -500, kind: "expense" as const },
+    ...change,
+  });
+  const row = { date: "2026-02-03", label: "Virement de M. X", amount: 500, kind: "income" as const };
+  const ids = (rows: (typeof row)[], list: ReturnType<typeof tx>[]) => findTransfers(rows, "b", list).map((t) => t?.id);
+
+  it("associe chaque virement une seule fois, au plus proche", () => {
+    expect(ids([row, row, row], [tx("1", {}), tx("2", { date: "2026-02-03" })])).toEqual(["2", "1", undefined]);
+  });
+
+  it("ignore un autre montant, une date éloignée, le même compte ou un libellé sans virement", () => {
+    const others = [
+      tx("1", { amount: -501 }),
+      tx("2", { date: "2026-02-10" }),
+      tx("3", { accountId: "b" }),
+      tx("4", { label: "CB MAGASIN" }),
+      tx("5", { kind: "savings" }),
+    ];
+    expect(ids([row], others)).toEqual([undefined]);
+    expect(ids([{ ...row, label: "Remboursement" }], [tx("1", {})])).toEqual([undefined]);
   });
 });
 
 describe("statistiques", () => {
   const data: FinanceData = {
-    version: 1,
-    initialBalance: 10_000,
+    version: 2,
+    accounts: [
+      { id: "a", name: "Perso", initial: 10_000 },
+      { id: "b", name: "Joint", initial: 0 },
+    ],
     goals: [{ id: "g", name: "Vacances", target: 100_000, initial: 5_000 }],
     transactions: [
-      { id: "1", date: "2026-02-01", label: "Salaire", amount: 200_000, kind: "income" },
-      { id: "2", date: "2026-02-02", label: "Loyer", amount: -80_000, kind: "expense" },
-      { id: "3", date: "2026-02-03", label: "Épargne", amount: -50_000, kind: "savings", goalId: "g" },
-      { id: "4", date: "2026-02-04", label: "Retrait", amount: 10_000, kind: "savings", goalId: "g" },
+      { id: "1", accountId: "a", date: "2026-02-01", label: "Salaire", amount: 200_000, kind: "income" },
+      { id: "2", accountId: "a", date: "2026-02-02", label: "Loyer", amount: -80_000, kind: "expense" },
+      { id: "3", accountId: "a", date: "2026-02-03", label: "Épargne", amount: -50_000, kind: "savings", goalId: "g" },
+      { id: "4", accountId: "a", date: "2026-02-04", label: "Retrait", amount: 10_000, kind: "savings", goalId: "g" },
     ],
   };
 
   it("un virement d'épargne ne change pas le solde total", () => {
-    expect(balances(data)).toEqual({ checking: 90_000, savings: 45_000, total: 135_000 });
+    expect(balances(data)).toMatchObject({ savings: 45_000, total: 135_000, unmatchedTransfers: 0 });
+    expect(balances(data).byAccount.get("a")).toBe(90_000);
     expect(goalSaved(data.goals[0]!, data.transactions)).toBe(45_000);
   });
 
   it("calcule le taux d'épargne net du mois", () => {
     expect(monthStats(data.transactions, "2026-02")).toMatchObject({ expenses: 80_000, savingsRate: 0.2 });
     expect(monthStats(data.transactions, "2026-03").savingsRate).toBeNull();
+  });
+
+  it("un virement entre comptes ne change ni le total, ni les revenus, ni les dépenses", () => {
+    const base = { date: "2026-02-05", label: "Virement", kind: "transfer" as const };
+    const out = { ...base, id: "5", accountId: "a", amount: -20_000 };
+    const both = {
+      ...data,
+      transactions: [...data.transactions, out, { ...out, id: "6", accountId: "b", amount: 20_000 }],
+    };
+    expect(balances(both)).toMatchObject({ total: 135_000, unmatchedTransfers: 0 });
+    expect(balances(both).byAccount.get("b")).toBe(20_000);
+    expect(monthStats(both.transactions, "2026-02")).toEqual(monthStats(data.transactions, "2026-02"));
+    expect(balances({ ...data, transactions: [...data.transactions, out] }).unmatchedTransfers).toBe(-20_000);
+  });
+
+  it("refuse une opération rattachée à un compte inconnu", () => {
+    expect(isFinanceData({ ...data, accounts: [data.accounts[1]!] })).toBe(false);
   });
 
   it("passe les années", () => {

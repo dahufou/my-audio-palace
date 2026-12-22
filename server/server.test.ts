@@ -7,6 +7,11 @@ import { defaultData } from "../src/lib/data.ts";
 import { createApp } from "./app.ts";
 import { setPassword } from "./auth.ts";
 
+const withBalance = (initial: number) => ({
+  ...defaultData(),
+  accounts: [{ id: "compte-principal", name: "Compte courant", initial }],
+});
+
 const PASSWORD = "un mot de passe";
 let dir: string;
 let url: string;
@@ -76,7 +81,7 @@ describe("accès", () => {
 describe("données", () => {
   it("enregistre, relit après redémarrage et refuse une révision dépassée", async () => {
     const cookie = await login();
-    const data = { ...defaultData(), initialBalance: 123 };
+    const data = withBalance(123);
     expect((await send("PUT", "/api/data", { revision: 0, data }, cookie)).status).toBe(200);
     const late = await send("PUT", "/api/data", { revision: 0, data: defaultData() }, cookie);
     expect(late.status).toBe(409);
@@ -100,11 +105,11 @@ describe("données", () => {
 
   it("copie l'état du jour avant de le modifier et conserve 60 copies", async () => {
     const cookie = await login();
-    await send("PUT", "/api/data", { revision: 0, data: { ...defaultData(), initialBalance: 1 } }, cookie);
-    await send("PUT", "/api/data", { revision: 1, data: { ...defaultData(), initialBalance: 2 } }, cookie);
-    await send("PUT", "/api/data", { revision: 2, data: { ...defaultData(), initialBalance: 3 } }, cookie);
+    await send("PUT", "/api/data", { revision: 0, data: withBalance(1) }, cookie);
+    await send("PUT", "/api/data", { revision: 1, data: withBalance(2) }, cookie);
+    await send("PUT", "/api/data", { revision: 2, data: withBalance(3) }, cookie);
     const [today] = await readdir(join(dir, "bak"));
-    expect(JSON.parse(await readFile(join(dir, "bak", today!), "utf8")).data.initialBalance).toBe(1);
+    expect(JSON.parse(await readFile(join(dir, "bak", today!), "utf8")).data.accounts[0].initial).toBe(1);
 
     await rm(join(dir, "bak", today!));
     for (let i = 0; i < 70; i++) {
@@ -115,6 +120,23 @@ describe("données", () => {
     const kept = await readdir(join(dir, "bak"));
     expect(kept).toHaveLength(60);
     expect(kept).toContain(today);
+  });
+
+  it("convertit au démarrage les données d'avant les comptes multiples", async () => {
+    const t = { id: "1", date: "2026-02-01", label: "Pain", amount: -100, kind: "expense" };
+    const v1 = { version: 1, initialBalance: 500, transactions: [t], goals: [] };
+    await writeFile(join(dir, "donnees.json"), JSON.stringify({ revision: 7, data: v1 }));
+    close();
+    await start();
+    const res = await fetch(`${url}/api/data`, { headers: { cookie: await login() } });
+    expect(await res.json()).toMatchObject({
+      revision: 7,
+      data: {
+        version: 2,
+        accounts: [{ id: "compte-principal", initial: 500 }],
+        transactions: [{ ...t, accountId: "compte-principal" }],
+      },
+    });
   });
 
   it("refuse de démarrer sur un fichier abîmé", async () => {

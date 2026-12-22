@@ -62,6 +62,13 @@ Colonnes attendues : `Date`, `Libellé`, `Montant` (négatif pour une dépense).
 
 ## Règles de calcul
 
-- **Solde total** = compte courant + épargne. Un virement d'épargne ne le modifie pas.
+- **Solde total** = comptes courants + épargne. Un virement d'épargne ne le modifie pas.
 - **Taux d'épargne mensuel** = (versements − retraits d'épargne) ÷ revenus du mois.
 - Les montants sont stockés en centimes entiers.
+
+## Plusieurs comptes
+
+- Chaque compte courant a son nom et son solde de départ. Le compte du relevé se choisit au moment de l'import.
+- Un virement entre deux comptes n'est ni un revenu ni une dépense. À l'import, il est reconnu si l'autre compte
+  contient une opération de montant opposé, à trois jours près, et si les deux libellés mentionnent un virement.
+- Les livrets ne s'importent pas : ils se suivent avec les virements d'épargne et les objectifs.

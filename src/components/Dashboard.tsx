@@ -1,6 +1,6 @@
-import { ChevronLeft, ChevronRight, Database, Plus, Upload } from "lucide-react";
+import { ChevronLeft, ChevronRight, Database, Pencil, Plus, Upload } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
-import { BalanceForm } from "./BalanceForm";
+import { AccountForm } from "./AccountForm";
 import { GoalForm } from "./GoalForm";
 import { Goals } from "./Goals";
 import { ImportDialog } from "./ImportDialog";
@@ -8,21 +8,25 @@ import { IncomeExpenseChart } from "./IncomeExpenseChart";
 import { TransactionForm } from "./TransactionForm";
 import { TransactionList } from "./TransactionList";
 import { decodeCsv, parseCsv, type CsvResult } from "../lib/csv";
-import { formatMoney, formatMonth, formatPercent, today } from "../lib/format";
+import { formatMoney, formatMonth, formatPercent, formatSigned, today } from "../lib/format";
 import { balances, monthOf, monthRange, monthStats, shiftMonth } from "../lib/stats";
-import type { Goal, Transaction } from "../lib/types";
+import type { Account, Goal, Transaction } from "../lib/types";
 import type { Finance } from "../useFinance";
 import { DataDialog } from "./DataDialog";
 
 type Dialog =
   | { type: "transaction"; transaction?: Transaction }
   | { type: "goal"; goal?: Goal }
-  | { type: "balance" }
+  | { type: "account"; account?: Account }
   | { type: "data" }
   | { type: "import"; fileName: string; result: CsvResult };
 
 export function Dashboard({ finance }: { finance: Finance }) {
-  const { transactions, goals, initialBalance } = finance.data;
+  const { transactions, goals, accounts } = finance.data;
+  const [filter, setFilter] = useState("");
+  // Le compte filtré a pu être supprimé, y compris depuis un autre appareil.
+  const accountFilter = accounts.length > 1 && accounts.some((a) => a.id === filter) ? filter : "";
+  const visible = accountFilter ? transactions.filter((t) => t.accountId === accountFilter) : transactions;
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const currentMonth = today().slice(0, 7);
@@ -38,10 +42,10 @@ export function Dashboard({ finance }: { finance: Finance }) {
   const fileInput = useRef<HTMLInputElement>(null);
 
   const total = balances(finance.data);
-  const stats = monthStats(transactions, month);
+  const stats = monthStats(visible, month);
   const known = [...transactions.map(monthOf), currentMonth, month].sort();
   const months = monthRange(known[0]!, known.at(-1)!);
-  const chartMonths = monthRange(shiftMonth(month, -5), month).map((m) => monthStats(transactions, m));
+  const chartMonths = monthRange(shiftMonth(month, -5), month).map((m) => monthStats(visible, m));
   const close = () => setDialog(null);
 
   async function onFile(e: ChangeEvent<HTMLInputElement>) {
@@ -60,6 +64,13 @@ export function Dashboard({ finance }: { finance: Finance }) {
 
   function deleteTransaction(t: Transaction) {
     if (confirm(`Supprimer l'opération « ${t.label} » ?`)) finance.deleteTransaction(t.id);
+  }
+
+  function deleteAccount(a: Account) {
+    const count = transactions.filter((t) => t.accountId === a.id).length;
+    if (!confirm(`Supprimer le compte « ${a.name} » et toutes ses opérations (${count}) ?`)) return;
+    finance.deleteAccount(a.id);
+    close();
   }
 
   function deleteGoal(g: Goal) {
@@ -117,21 +128,38 @@ export function Dashboard({ finance }: { finance: Finance }) {
               Solde total
             </h2>
             <p className="mt-1 text-4xl font-semibold tracking-tight sm:text-5xl">{formatMoney(total.total)}</p>
-            <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-1 text-sm">
-              <span>
-                <span className="text-muted">Compte courant</span> {formatMoney(total.checking)}
-              </span>
-              <span>
-                <span className="text-muted">Épargne</span> {formatMoney(total.savings)}
-              </span>
-              <button
-                type="button"
-                className="min-h-10 text-muted underline underline-offset-4 hover:text-ink"
-                onClick={() => setDialog({ type: "balance" })}
-              >
-                Solde de départ : {formatMoney(initialBalance)}
-              </button>
-            </div>
+            <ul className="mt-4 divide-y divide-line text-sm">
+              {accounts.map((account) => (
+                <li key={account.id} className="flex min-h-11 items-center gap-2">
+                  <span className="min-w-0 flex-1 break-words">{account.name}</span>
+                  <span className="font-medium whitespace-nowrap">
+                    {formatMoney(total.byAccount.get(account.id) ?? 0)}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn -mr-2"
+                    onClick={() => setDialog({ type: "account", account })}
+                    aria-label={`Modifier le compte ${account.name}`}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                </li>
+              ))}
+              <li className="flex min-h-11 items-center gap-2 pr-10">
+                <span className="flex-1">Épargne</span>
+                <span className="font-medium whitespace-nowrap">{formatMoney(total.savings)}</span>
+              </li>
+            </ul>
+            {total.unmatchedTransfers !== 0 && (
+              <p className="mt-2 rounded-lg bg-notice p-3 text-sm">
+                Des virements entre comptes n'ont qu'un seul côté enregistré (écart de{" "}
+                {formatSigned(total.unmatchedTransfers)}). Importez le relevé de l'autre compte, ou corrigez le type de
+                ces opérations.
+              </p>
+            )}
+            <button type="button" className="btn mt-3" onClick={() => setDialog({ type: "account" })}>
+              <Plus size={16} /> Ajouter un compte
+            </button>
           </section>
 
           {transactions.length === 0 && (
@@ -145,7 +173,7 @@ export function Dashboard({ finance }: { finance: Finance }) {
             </p>
           )}
 
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               className="icon-btn"
@@ -175,6 +203,21 @@ export function Dashboard({ finance }: { finance: Finance }) {
             >
               <ChevronRight size={18} />
             </button>
+            {accounts.length > 1 && (
+              <select
+                aria-label="Compte affiché"
+                className="field w-auto max-w-full"
+                value={accountFilter}
+                onChange={(e) => setFilter(e.target.value)}
+              >
+                <option value="">Tous les comptes</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <dl className="card grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
@@ -191,7 +234,8 @@ export function Dashboard({ finance }: { finance: Finance }) {
           <IncomeExpenseChart months={chartMonths} />
           <TransactionList
             month={month}
-            transactions={transactions.filter((t) => monthOf(t) === month)}
+            transactions={visible.filter((t) => monthOf(t) === month)}
+            accounts={accounts}
             goals={goals}
             onEdit={(transaction) => setDialog({ type: "transaction", transaction })}
             onDelete={deleteTransaction}
@@ -211,12 +255,14 @@ export function Dashboard({ finance }: { finance: Finance }) {
       {dialog?.type === "transaction" && (
         <TransactionForm
           transaction={dialog.transaction}
+          accounts={accounts}
+          defaultAccountId={accountFilter || accounts[0]!.id}
           goals={goals}
           onClose={close}
-          onSave={(t) => {
-            if (dialog.transaction) finance.updateTransaction(dialog.transaction.id, t);
-            else finance.addTransactions([t]);
-            setMonth(monthOf(t));
+          onSave={(items) => {
+            if (dialog.transaction) finance.updateTransaction(dialog.transaction.id, items[0]!);
+            else finance.addTransactions(items);
+            setMonth(monthOf(items[0]!));
             close();
           }}
         />
@@ -231,14 +277,15 @@ export function Dashboard({ finance }: { finance: Finance }) {
           }}
         />
       )}
-      {dialog?.type === "balance" && (
-        <BalanceForm
-          value={initialBalance}
+      {dialog?.type === "account" && (
+        <AccountForm
+          account={dialog.account}
           onClose={close}
-          onSave={(cents) => {
-            finance.setInitialBalance(cents);
+          onSave={(a) => {
+            finance.saveAccount(a, dialog.account?.id);
             close();
           }}
+          onDelete={dialog.account && accounts.length > 1 ? () => deleteAccount(dialog.account!) : undefined}
         />
       )}
       {dialog?.type === "data" && <DataDialog finance={finance} onClose={close} />}
@@ -246,10 +293,12 @@ export function Dashboard({ finance }: { finance: Finance }) {
         <ImportDialog
           fileName={dialog.fileName}
           result={dialog.result}
+          accounts={accounts}
+          defaultAccountId={accounts.length === 1 ? accounts[0]!.id : accountFilter}
           existing={transactions}
           onClose={close}
-          onImport={(rows) => {
-            finance.addTransactions(rows);
+          onImport={(rows, counterparts) => {
+            finance.addTransactions(rows, counterparts);
             setMonth(rows.map(monthOf).sort().at(-1)!);
             close();
           }}

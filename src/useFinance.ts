@@ -1,10 +1,14 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { SyncStore } from "./lib/sync";
-import type { FinanceData, Goal, Transaction } from "./lib/types";
+import type { Account, FinanceData, Goal, Transaction } from "./lib/types";
 
 const newId = () =>
   // randomUUID n'existe qu'en contexte sécurisé (https ou localhost).
   crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+/** Si le compte vient d'être supprimé sur un autre appareil, on garde l'opération dans le premier. */
+const withAccount = <T extends { accountId: string }>(d: FinanceData, t: T): T =>
+  d.accounts.some((a) => a.id === t.accountId) ? t : { ...t, accountId: d.accounts[0]!.id };
 
 /** Ajoute les éléments absents : réappliqué après une coupure, l'ajout ne crée pas de doublon. */
 const addMissing = <T extends { id: string }>(list: T[], items: T[]) => {
@@ -44,14 +48,22 @@ export function useFinance() {
     login: store.login,
     logout: store.logout,
     replaceAll: (data: FinanceData) => update(() => data),
-    addTransactions: (items: Omit<Transaction, "id">[]) => {
+    /** `counterparts` : opérations d'autres comptes reconnues comme l'autre côté d'un virement ajouté. */
+    addTransactions: (items: Omit<Transaction, "id">[], counterparts: string[] = []) => {
       const added = items.map((t) => ({ ...t, id: newId() }));
-      update((d) => ({ ...d, transactions: addMissing(d.transactions, added) }));
+      const paired = new Set(counterparts);
+      update((d) => ({
+        ...d,
+        transactions: addMissing(
+          d.transactions.map((t) => (paired.has(t.id) ? { ...t, kind: "transfer" as const } : t)),
+          added.map((t) => withAccount(d, t)),
+        ),
+      }));
     },
     updateTransaction: (id: string, item: Omit<Transaction, "id">) =>
       update((d) => ({
         ...d,
-        transactions: d.transactions.map((t) => (t.id === id ? { ...item, id } : t)),
+        transactions: d.transactions.map((t) => (t.id === id ? withAccount(d, { ...item, id }) : t)),
       })),
     deleteTransaction: (id: string) =>
       update((d) => ({ ...d, transactions: d.transactions.filter((t) => t.id !== id) })),
@@ -68,6 +80,22 @@ export function useFinance() {
         goals: d.goals.filter((g) => g.id !== id),
         transactions: d.transactions.map((t) => (t.goalId === id ? { ...t, goalId: undefined } : t)),
       })),
-    setInitialBalance: (initialBalance: number) => update((d) => ({ ...d, initialBalance })),
+    saveAccount: (account: Omit<Account, "id">, id?: string) => {
+      const saved = { ...account, id: id ?? newId() };
+      update((d) => ({
+        ...d,
+        accounts: id ? d.accounts.map((a) => (a.id === id ? saved : a)) : addMissing(d.accounts, [saved]),
+      }));
+    },
+    deleteAccount: (id: string) =>
+      update((d) =>
+        d.accounts.some((a) => a.id !== id)
+          ? {
+              ...d,
+              accounts: d.accounts.filter((a) => a.id !== id),
+              transactions: d.transactions.filter((t) => t.accountId !== id),
+            }
+          : d,
+      ),
   };
 }
