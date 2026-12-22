@@ -100,3 +100,32 @@ export function findDuplicates(rows: CsvRow[], existing: Transaction[]): boolean
     return left > 0;
   });
 }
+
+const TRANSFER = /\b(vir|virt|virement)\b/;
+const MAX_DAYS = 3;
+
+/**
+ * Repère les virements entre comptes : pour chaque ligne importée dans `accountId`, renvoie
+ * l'opération de montant opposé déjà présente dans un autre compte à trois jours près, si les
+ * deux libellés parlent de virement. Chaque opération ne sert qu'une fois.
+ */
+export function findTransfers(
+  rows: CsvRow[],
+  accountId: string,
+  transactions: Transaction[],
+): (Transaction | undefined)[] {
+  const isTransfer = (label: string) => TRANSFER.test(normalize(label));
+  const candidates = transactions.filter(
+    (t) => t.accountId !== accountId && t.kind !== "savings" && (t.kind === "transfer" || isTransfer(t.label)),
+  );
+  const used = new Set<string>();
+  return rows.map((row) => {
+    if (row.kind === "savings" || !isTransfer(row.label)) return undefined;
+    const distance = (t: Transaction) => Math.abs(Date.parse(t.date) - Date.parse(row.date)) / 86_400_000;
+    const match = candidates
+      .filter((t) => !used.has(t.id) && t.amount === -row.amount && distance(t) <= MAX_DAYS)
+      .sort((a, b) => distance(a) - distance(b))[0];
+    if (match) used.add(match.id);
+    return match;
+  });
+}

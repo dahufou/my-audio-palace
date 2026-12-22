@@ -1,35 +1,91 @@
 import { useState } from "react";
-import { findDuplicates, type CsvResult, type CsvRow } from "../lib/csv";
+import { findDuplicates, findTransfers, type CsvResult, type CsvRow } from "../lib/csv";
 import { formatDay, formatSigned } from "../lib/format";
-import { KIND_LABELS, type Kind, type Transaction } from "../lib/types";
-import { Modal } from "./Modal";
+import { KIND_LABELS, type Account, type Kind, type Transaction } from "../lib/types";
+import { Field, Modal } from "./Modal";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
 
-export function ImportDialog({
+interface Props {
+  fileName: string;
+  result: CsvResult;
+  accounts: Account[];
+  existing: Transaction[];
+  onImport: (rows: Omit<Transaction, "id">[], counterparts: string[]) => void;
+  onClose: () => void;
+}
+
+export function ImportDialog({ defaultAccountId, ...props }: Props & { defaultAccountId: string }) {
+  const { accounts, onClose } = props;
+  const [accountId, setAccountId] = useState(defaultAccountId);
+  return (
+    <Modal title="Vérifier l'import" onClose={onClose} wide>
+      {accounts.length > 1 && (
+        <div className="mb-4 max-w-xs">
+          <Field label="Compte de ce relevé">
+            <select className="field" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+              {!accountId && <option value="">Choisissez un compte</option>}
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+      )}
+      {/* Doublons et virements dépendent du compte : l'aperçu repart de zéro quand il change. */}
+      {accountId && <Preview key={accountId} accountId={accountId} {...props} />}
+    </Modal>
+  );
+}
+
+function Preview({
   fileName,
   result,
+  accounts,
+  accountId,
   existing,
   onImport,
   onClose,
-}: {
-  fileName: string;
-  result: CsvResult;
-  existing: Transaction[];
-  onImport: (rows: CsvRow[]) => void;
-  onClose: () => void;
-}) {
+}: Props & { accountId: string }) {
   const [rows, setRows] = useState(() => {
-    const duplicates = findDuplicates(result.rows, existing);
-    return result.rows.map((row, i) => ({ ...row, duplicate: duplicates[i]!, selected: !duplicates[i] }));
+    const duplicates = findDuplicates(
+      result.rows,
+      existing.filter((t) => t.accountId === accountId),
+    );
+    const isNew = result.rows.map((_, i) => !duplicates[i]);
+    const matches = findTransfers(
+      result.rows.filter((_, i) => isNew[i]),
+      accountId,
+      existing,
+    );
+    return result.rows.map((row, i) => {
+      const match = isNew[i] ? matches.shift() : undefined;
+      const kind: Kind = match ? "transfer" : row.kind;
+      return { ...row, kind, match, duplicate: !isNew[i], selected: isNew[i]! };
+    });
   });
   const selected = rows.filter((r) => r.selected);
   const duplicateCount = rows.filter((r) => r.duplicate).length;
   const patch = (index: number, change: { selected?: boolean; kind?: Kind }) =>
     setRows((all) => all.map((r, i) => (i === index ? { ...r, ...change } : r)));
+  const accountNames = new Map(accounts.map((a) => [a.id, a.name]));
+  const kindsFor = (r: CsvRow): Kind[] => [
+    r.amount > 0 ? "income" : "expense",
+    "savings",
+    ...(accounts.length > 1 ? (["transfer"] as const) : []),
+  ];
+
+  function submit() {
+    onImport(
+      selected.map(({ date, label, amount, kind }) => ({ accountId, date, label, amount, kind })),
+      selected.flatMap((r) => (r.kind === "transfer" && r.match ? [r.match.id] : [])),
+    );
+  }
 
   return (
-    <Modal title="Vérifier l'import" onClose={onClose} wide>
+    <>
       <p className="text-sm break-words text-muted">
         {fileName} : {plural(rows.length, "opération lue", "opérations lues")}. Le type est déduit du signe et du
         libellé, corrigez-le si besoin.
@@ -88,6 +144,11 @@ export function ImportDialog({
                   <td className="min-w-40 px-3 py-1.5">
                     {r.label}
                     {r.duplicate && <span className="text-muted"> (déjà enregistrée)</span>}
+                    {r.kind === "transfer" && r.match && (
+                      <span className="block text-muted">
+                        Correspond à « {r.match.label} », {accountNames.get(r.match.accountId)}
+                      </span>
+                    )}
                   </td>
                   <td className="px-3 py-1.5">
                     <select
@@ -96,7 +157,7 @@ export function ImportDialog({
                       value={r.kind}
                       onChange={(e) => patch(i, { kind: e.target.value as Kind })}
                     >
-                      {([r.amount > 0 ? "income" : "expense", "savings"] as const).map((k) => (
+                      {kindsFor(r).map((k) => (
                         <option key={k} value={k}>
                           {KIND_LABELS[k]}
                         </option>
@@ -114,15 +175,10 @@ export function ImportDialog({
         <button type="button" className="btn" onClick={onClose}>
           Annuler
         </button>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={selected.length === 0}
-          onClick={() => onImport(selected.map(({ date, label, amount, kind }) => ({ date, label, amount, kind })))}
-        >
+        <button type="button" className="btn btn-primary" disabled={selected.length === 0} onClick={submit}>
           {selected.length ? `Importer ${plural(selected.length, "opération", "opérations")}` : "Rien à importer"}
         </button>
       </div>
-    </Modal>
+    </>
   );
 }

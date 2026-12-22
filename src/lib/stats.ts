@@ -32,7 +32,8 @@ export function monthStats(transactions: Transaction[], month: string): MonthSta
     if (monthOf(t) !== month) continue;
     if (t.kind === "income") income += t.amount;
     else if (t.kind === "expense") expenses -= t.amount;
-    else savings -= t.amount;
+    else if (t.kind === "savings") savings -= t.amount;
+    // Un virement entre comptes n'est ni un revenu ni une dépense.
   }
   return { month, income, expenses, savings, savingsRate: income > 0 ? savings / income : null };
 }
@@ -40,13 +41,17 @@ export function monthStats(transactions: Transaction[], month: string): MonthSta
 export const goalSaved = (goal: Goal, transactions: Transaction[]) =>
   transactions.reduce((sum, t) => (t.kind === "savings" && t.goalId === goal.id ? sum - t.amount : sum), goal.initial);
 
-export function balances({ initialBalance, transactions, goals }: FinanceData) {
-  let checking = initialBalance;
+export function balances({ accounts, transactions, goals }: FinanceData) {
+  const byAccount = new Map(accounts.map((a) => [a.id, a.initial]));
   let savings = goals.reduce((sum, g) => sum + g.initial, 0);
+  let transfers = 0;
   for (const t of transactions) {
-    checking += t.amount;
+    byAccount.set(t.accountId, (byAccount.get(t.accountId) ?? 0) + t.amount);
     if (t.kind === "savings") savings -= t.amount;
+    if (t.kind === "transfer") transfers += t.amount;
   }
   // Un virement d'épargne déplace l'argent sans changer le total.
-  return { checking, savings, total: checking + savings };
+  const total = [...byAccount.values()].reduce((sum, b) => sum + b, savings);
+  // Les deux côtés d'un virement entre comptes s'annulent ; sinon il en manque un.
+  return { byAccount, savings, total, unmatchedTransfers: transfers };
 }
