@@ -50,15 +50,20 @@ npm test
 
 Node 22.18 ou plus récent est nécessaire.
 
-## Import CSV
+## Import des relevés
 
-Colonnes attendues : `Date`, `Libellé`, `Montant` (négatif pour une dépense). Un exemple se trouve dans
-`public/exemple-releve.csv`.
+Le fichier est lu dans le navigateur ; seules les opérations validées sont envoyées au serveur.
 
-- Séparateur `;`, `,`, tabulation ou `|` ; encodage UTF-8 ou Windows-1252.
+- **CSV et Excel (.xlsx)** : une ligne de titres avec `Date`, `Libellé` et soit `Montant` (négatif pour une dépense),
+  soit `Débit` et `Crédit`. Les lignes placées avant les titres sont ignorées. Exemple : `public/exemple-releve.csv`.
+- **PDF** : relevé avec du texte (pas un scan) et des colonnes Date, Libellé, Débit et Crédit. Le sens d'une opération
+  dépend de la colonne où se trouve le montant. Le total lu est comparé aux soldes imprimés, et un écart est signalé.
+- CSV : séparateur `;`, `,`, tabulation ou `|` ; encodage UTF-8 ou Windows-1252.
 - Dates `JJ/MM/AAAA` ou `AAAA-MM-JJ` ; montants `1 234,56`, `1.234,56` ou `1,234.56`.
+- Un fichier regroupant plusieurs comptes est refusé.
 - Un libellé contenant « livret », « épargne », « PEL », etc. est proposé comme virement d'épargne.
-- Les opérations déjà enregistrées sont décochées dans l'aperçu.
+- Les opérations déjà enregistrées sont décochées dans l'aperçu. Le libellé doit être identique : gardez le même format
+  d'un import à l'autre pour un compte donné.
 
 ## Règles de calcul
 

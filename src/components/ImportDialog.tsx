@@ -4,6 +4,7 @@ import { formatDay, formatSigned } from "../lib/format";
 import { guessSavings } from "../lib/savings";
 import { KIND_LABELS, type Account, type Kind, type SavingsAccount, type Transaction } from "../lib/types";
 import { Field, Modal } from "./Modal";
+import { StructureHelp } from "./StructureHelp";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
 
@@ -101,6 +102,12 @@ function Preview({
         {fileName} : {plural(rows.length, "opération lue", "opérations lues")}. Le type est déduit du signe et du
         libellé, corrigez-le si besoin.
       </p>
+      {result.check && (
+        <div className={`mt-3 rounded-lg p-3 text-sm ${result.check.ok ? "bg-page" : "bg-notice"}`}>
+          <p>{result.check.message}</p>
+          {result.check.structure && <StructureHelp structure={result.check.structure} />}
+        </div>
+      )}
       {duplicateCount > 0 && (
         <p className="mt-2 text-sm">
           {plural(duplicateCount, "opération déjà enregistrée, décochée", "opérations déjà enregistrées, décochées")}{" "}

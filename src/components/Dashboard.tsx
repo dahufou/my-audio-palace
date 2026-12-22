@@ -7,13 +7,16 @@ import { ImportDialog } from "./ImportDialog";
 import { IncomeExpenseChart } from "./IncomeExpenseChart";
 import { TransactionForm } from "./TransactionForm";
 import { TransactionList } from "./TransactionList";
-import { decodeCsv, parseCsv, type CsvResult } from "../lib/csv";
+import type { CsvResult } from "../lib/csv";
+import { readStatement } from "../lib/statement";
+import { StatementError, type Structure } from "../lib/statementError";
 import { formatMoney, formatMonth, formatPercent, formatSigned, today } from "../lib/format";
 import { balances, monthOf, monthRange, monthStats, shiftMonth } from "../lib/stats";
 import type { Account, Goal, SavingsAccount, Transaction } from "../lib/types";
 import type { Finance } from "../useFinance";
 import { Savings } from "./Savings";
 import { SavingsForm } from "./SavingsForm";
+import { StructureHelp } from "./StructureHelp";
 import { DataDialog } from "./DataDialog";
 
 type Dialog =
@@ -31,7 +34,8 @@ export function Dashboard({ finance }: { finance: Finance }) {
   const accountFilter = accounts.length > 1 && accounts.some((a) => a.id === filter) ? filter : "";
   const visible = accountFilter ? transactions.filter((t) => t.accountId === accountFilter) : transactions;
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [importError, setImportError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<{ message: string; structure?: Structure } | null>(null);
+  const [reading, setReading] = useState(false);
   const currentMonth = today().slice(0, 7);
   // À l'ouverture, on affiche le dernier mois qui contient des données.
   const [month, setMonth] = useState(
@@ -56,12 +60,18 @@ export function Dashboard({ finance }: { finance: Finance }) {
     e.target.value = ""; // Permet de choisir à nouveau le même fichier.
     if (!file) return;
     setImportError(null);
+    setReading(true);
     try {
-      const result = parseCsv(decodeCsv(await file.arrayBuffer()));
+      const result = await readStatement(await file.arrayBuffer());
       if (!result.rows.length && !result.errors.length) throw new Error("Le fichier ne contient aucune opération.");
       setDialog({ type: "import", fileName: file.name, result });
     } catch (error) {
-      setImportError(`${file.name} : ${error instanceof Error ? error.message : "lecture impossible."}`);
+      setImportError({
+        message: `${file.name} : ${error instanceof Error ? error.message : "lecture impossible."}`,
+        structure: error instanceof StatementError ? error.structure : undefined,
+      });
+    } finally {
+      setReading(false);
     }
   }
 
@@ -96,16 +106,16 @@ export function Dashboard({ finance }: { finance: Finance }) {
           <input
             ref={fileInput}
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.xlsx,.pdf"
             className="hidden"
-            aria-label="Fichier CSV"
+            aria-label="Relevé bancaire"
             onChange={onFile}
           />
           <button type="button" className="btn" onClick={() => setDialog({ type: "data" })}>
             <Database size={16} /> Mes données
           </button>
-          <button type="button" className="btn" onClick={() => fileInput.current?.click()}>
-            <Upload size={16} /> Importer un CSV
+          <button type="button" className="btn" disabled={reading} onClick={() => fileInput.current?.click()}>
+            <Upload size={16} /> {reading ? "Lecture du relevé…" : "Importer un relevé"}
           </button>
           <button type="button" className="btn btn-primary" onClick={() => setDialog({ type: "transaction" })}>
             <Plus size={16} /> Ajouter
@@ -118,7 +128,6 @@ export function Dashboard({ finance }: { finance: Finance }) {
           "Le serveur ne répond pas. Vos derniers changements ne sont pas encore enregistrés : gardez cette page ouverte, l'envoi reprendra tout seul.",
         finance.backupFailed &&
           "La copie de sauvegarde quotidienne a échoué sur le serveur. Vérifiez le dossier de sauvegarde et l'espace disque.",
-        importError,
       ].map(
         (message, i) =>
           message && (
@@ -126,6 +135,13 @@ export function Dashboard({ finance }: { finance: Finance }) {
               {message}
             </p>
           ),
+      )}
+
+      {importError && (
+        <div role="alert" className="mb-4 rounded-lg bg-notice p-4 text-sm break-words">
+          <p>{importError.message}</p>
+          {importError.structure && <StructureHelp structure={importError.structure} />}
+        </div>
       )}
 
       <main className="grid items-start gap-5 lg:grid-cols-3">
@@ -171,8 +187,8 @@ export function Dashboard({ finance }: { finance: Finance }) {
 
           {transactions.length === 0 && (
             <p className="text-sm text-muted">
-              Aucune opération pour l'instant. Importez le relevé CSV de votre banque (colonnes Date, Libellé, Montant),
-              ajoutez une opération à la main, ou téléchargez un{" "}
+              Aucune opération pour l'instant. Importez le relevé de votre banque (CSV, Excel ou PDF), ajoutez une
+              opération à la main, ou téléchargez un{" "}
               <a className="text-ink underline underline-offset-4" href="/exemple-releve.csv" download>
                 relevé d'exemple
               </a>{" "}

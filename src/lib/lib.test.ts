@@ -59,6 +59,29 @@ describe("parseCsv", () => {
     expect(errors.map((e) => e.line)).toEqual([2, 3]);
   });
 
+  it("lit les colonnes Débit et Crédit, avec ou sans signe", () => {
+    const { rows, errors } = parseCsv(
+      'Solde au 05/12/2026;1 000,00 €\n\nDate;Libellé;Débit euros;Crédit euros;\n01/12/2026;"CB\n  PAIN";3,50;;\n02/12/2026;VIR;;20,00;\n03/12/2026;GAZ;-40,00;;\n04/12/2026;X;1,00;2,00;\n',
+    );
+    expect(rows.map((r) => [r.label, r.amount])).toEqual([
+      ["CB PAIN", -350],
+      ["VIR", 2000],
+      ["GAZ", -4000],
+    ]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("lit les titres de colonnes en anglais", () => {
+    const text =
+      'dateOp;dateVal;label;category;amount;accountbalance\n2026-12-01;2026-12-02;"CARTE";Courses;-12,50;99.10';
+    expect(parseCsv(text).rows).toMatchObject([{ date: "2026-12-01", label: "CARTE", amount: -1250 }]);
+  });
+
+  it("refuse un fichier regroupant plusieurs comptes", () => {
+    const one = "Date;Libellé;Montant\n01/12/2026;A;-1\n";
+    expect(() => parseCsv(one + one)).toThrow(/plusieurs comptes/);
+  });
+
   it("refuse un fichier sans les colonnes attendues", () => {
     expect(() => parseCsv("a;b;c\n1;2;3")).toThrow(/Date, Libellé et Montant/);
   });
