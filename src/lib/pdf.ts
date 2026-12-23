@@ -89,16 +89,37 @@ function locate(line: PdfLine, word: string): number | undefined {
   return undefined;
 }
 
+/** Titres Débit et Crédit. Date et Libellé peuvent manquer ou se trouver sur une autre ligne. */
 function readColumns(line: PdfLine): Columns | null {
-  const [date, label, debit, credit, amount] = ["date", "libelle", "debit", "credit", "montant"].map((w) =>
-    locate(line, w),
-  );
-  if (date === undefined) return null;
-  if (label !== undefined && debit !== undefined && credit !== undefined)
-    return { debit, credit, label, single: false };
-  // Un titre de colonnes tient dans plusieurs cellules et ne contient aucun chiffre.
-  if (amount === undefined || amount < date || line.cells.length < 2 || /\d/.test(textOf(line))) return null;
+  if (/\d/.test(textOf(line))) return null;
+  const [date, label, debit, credit] = ["date", "libelle", "debit", "credit"].map((w) => locate(line, w));
+  if (debit === undefined || credit === undefined || Math.abs(debit - credit) < 20) return null;
+  // Sans Date ni Libellé, les deux mots doivent former des titres et non faire partie d'une phrase.
+  const isTitle = (word: string) => line.cells.some((c) => c.text.length < 25 && normalize(c.text).startsWith(word));
+  if ((date === undefined || label === undefined) && !(isTitle("debit") && isTitle("credit"))) return null;
+  return { debit, credit, label: label ?? Math.min(debit, credit) - 320, single: false };
+}
+
+/** Titre Montant unique, pour les relevés sans colonnes Débit et Crédit. */
+function readSingleColumn(line: PdfLine): Columns | null {
+  const [date, label, amount] = ["date", "libelle", "montant"].map((w) => locate(line, w));
+  if (date === undefined || amount === undefined || amount < date) return null;
+  // Des titres tiennent dans plusieurs cellules et ne contiennent aucun chiffre.
+  if (line.cells.length < 2 || /\d/.test(textOf(line))) return null;
   return { debit: amount, credit: amount, label: label ?? date + 80, single: true };
+}
+
+/** Numéro de compte placé sous son titre, dans l'encadré en haut du relevé. */
+function findAccountNumber(lines: PdfLine[]): string | undefined {
+  for (const [i, line] of lines.entries()) {
+    const title = line.cells.find((c) => /^(n°|numero) (de |du )?compte\b/.test(normalize(c.text)));
+    if (!title) continue;
+    for (const next of lines.slice(i + 1, i + 3)) {
+      const cell = next.cells.find((c) => /^\d[\d ]{7,}$/.test(c.text) && Math.abs(c.x - title.x) < 40);
+      if (cell && next.page === line.page) return cell.text.replace(/ /g, "");
+    }
+  }
+  return undefined;
 }
 
 /** Montant en fin de ligne, signé selon la colonne la plus proche ; null si la colonne est incertaine. */
@@ -121,6 +142,8 @@ export function parsePdfLines(lines: PdfLine[]): CsvResult {
     throw new StatementError("Ce PDF ne contient pas de texte. C'est sans doute un document scanné, illisible ici.");
 
   const result: CsvResult = { rows: [], errors: [] };
+  // Un encadré « Date … Montant » ne doit pas être pris pour le tableau s'il existe Débit et Crédit.
+  const findHeader = lines.some((l) => readColumns(l)) ? readColumns : readSingleColumn;
   let columns: Columns | null = null;
   let opening: number | undefined;
   let closing: number | undefined;
@@ -130,7 +153,7 @@ export function parsePdfLines(lines: PdfLine[]): CsvResult {
   let open: { row: CsvResult["rows"][number]; page: number; y: number; labelX: number | undefined } | null = null;
 
   for (const [index, line] of lines.entries()) {
-    const header = readColumns(line);
+    const header = findHeader(line);
     if (header) {
       columns = header;
       open = null;
@@ -202,6 +225,7 @@ export function parsePdfLines(lines: PdfLine[]): CsvResult {
   for (const row of result.rows) row.kind = guessKind(row.label, row.amount);
 
   const sum = result.rows.reduce((total, r) => total + r.amount, 0);
+  result.accountNumber = findAccountNumber(lines);
   result.opening = opening;
   result.closing = closing;
   // Seuls les titres comptent : l'en-tête d'un relevé contient aussi des adresses et des publicités.
