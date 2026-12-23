@@ -1,3 +1,5 @@
+import { settleCards } from "./cards";
+import { savingsBalances } from "./savings";
 import type { FinanceData, Goal, Transaction } from "./types";
 
 export const monthOf = (t: Pick<Transaction, "date">) => t.date.slice(0, 7);
@@ -38,20 +40,28 @@ export function monthStats(transactions: Transaction[], month: string): MonthSta
   return { month, income, expenses, savings, savingsRate: income > 0 ? savings / income : null };
 }
 
-export const goalSaved = (goal: Goal, transactions: Transaction[]) =>
-  transactions.reduce((sum, t) => (t.kind === "savings" && t.goalId === goal.id ? sum - t.amount : sum), goal.initial);
+export function goalSaved(goal: Goal, transactions: Transaction[], savings: Map<string, number>) {
+  const linked = goal.savingsId ? savings.get(goal.savingsId) : undefined;
+  if (linked !== undefined) return linked;
+  return transactions.reduce(
+    (sum, t) => (t.kind === "savings" && t.goalId === goal.id ? sum - t.amount : sum),
+    goal.initial,
+  );
+}
 
-export function balances({ accounts, transactions, goals }: FinanceData) {
-  const byAccount = new Map(accounts.map((a) => [a.id, a.initial]));
-  let savings = goals.reduce((sum, g) => sum + g.initial, 0);
+export function balances(data: FinanceData) {
+  const byAccount = new Map(data.accounts.map((a) => [a.id, a.initial]));
   let transfers = 0;
-  for (const t of transactions) {
+  for (const t of data.transactions) {
+    if (t.card) continue;
     byAccount.set(t.accountId, (byAccount.get(t.accountId) ?? 0) + t.amount);
-    if (t.kind === "savings") savings -= t.amount;
     if (t.kind === "transfer") transfers += t.amount;
   }
-  // Un virement d'épargne déplace l'argent sans changer le total.
-  const total = [...byAccount.values()].reduce((sum, b) => sum + b, savings);
+  const savings = savingsBalances(data);
+  /** Achats par carte pas encore prélevés, à déduire du solde. */
+  const cards = settleCards(data.transactions).owed;
+  const add = (sum: number, b: number) => sum + b;
+  const total = [...byAccount.values()].reduce(add, savings.total) - [...cards.values()].reduce(add, 0);
   // Les deux côtés d'un virement entre comptes s'annulent ; sinon il en manque un.
-  return { byAccount, savings, total, unmatchedTransfers: transfers };
+  return { byAccount, savings, cards, total, unmatchedTransfers: transfers };
 }

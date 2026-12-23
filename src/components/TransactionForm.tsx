@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { isValidDate, parseAmount, toInput, today } from "../lib/format";
-import { KIND_LABELS, type Account, type Goal, type Kind, type Transaction } from "../lib/types";
+import { formatDay, isValidDate, parseAmount, toInput, today } from "../lib/format";
+import { guessSavings, isIncluded } from "../lib/savings";
+import { KIND_LABELS, type Account, type Goal, type Kind, type SavingsAccount, type Transaction } from "../lib/types";
 import { Field, FormFooter, Modal } from "./Modal";
 
 export function TransactionForm({
@@ -8,6 +9,7 @@ export function TransactionForm({
   accounts,
   defaultAccountId,
   goals,
+  savings,
   onSave,
   onClose,
 }: {
@@ -15,6 +17,7 @@ export function TransactionForm({
   accounts: Account[];
   defaultAccountId: string;
   goals: Goal[];
+  savings: SavingsAccount[];
   /** Deux opérations pour un nouveau virement entre comptes, une seule sinon. */
   onSave: (items: Omit<Transaction, "id">[]) => void;
   onClose: () => void;
@@ -28,17 +31,27 @@ export function TransactionForm({
   const [label, setLabel] = useState(transaction?.label ?? "");
   const [amount, setAmount] = useState(transaction ? toInput(Math.abs(transaction.amount)) : "");
   const [goalId, setGoalId] = useState(transaction?.goalId ?? "");
+  const [savingsId, setSavingsId] = useState(
+    transaction?.savingsId ?? guessSavings(transaction?.label ?? "", savings) ?? "",
+  );
   const [error, setError] = useState<string | null>(null);
 
+  // Un objectif relié à un livret suit le solde de ce livret, pas les virements un par un.
+  const availableGoals = goals.filter((g) => !savings.some((s) => s.id === g.savingsId));
   const isMove = kind === "savings" || kind === "transfer";
+  const livret = savings.find((s) => s.id === savingsId);
   const newTransfer = kind === "transfer" && !transaction;
   const kinds: Kind[] = ["expense", "income", "savings"];
   if (accounts.length > 1 || transaction?.kind === "transfer") kinds.push("transfer");
+  if (transaction && transaction.amount < 0 && !transaction.card) kinds.push("card");
   const accountOptions = accounts.map((a) => (
     <option key={a.id} value={a.id}>
       {a.name}
     </option>
   ));
+
+  // Un achat par carte reste une dépense ; un remboursement est une dépense négative.
+  const refund = Boolean(transaction?.card && transaction.amount > 0);
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -54,15 +67,17 @@ export function TransactionForm({
         { kind, date, label: text, amount: cents, accountId: toAccountId },
       ]);
     }
-    const positive = kind === "income" || (isMove && incoming);
+    const positive = kind === "income" || refund || (isMove && incoming);
     onSave([
       {
-        kind,
+        kind: transaction?.card ? "expense" : kind,
+        ...(transaction?.card && { card: true as const }),
         date,
         label: text,
         accountId,
         amount: positive ? cents : -cents,
         goalId: kind === "savings" && goalId ? goalId : undefined,
+        savingsId: kind === "savings" && savingsId ? savingsId : undefined,
       },
     ]);
   }
@@ -70,20 +85,41 @@ export function TransactionForm({
   return (
     <Modal title={transaction ? "Modifier l'opération" : "Ajouter une opération"} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
-        <fieldset>
-          <legend className="mb-1 text-sm font-medium">Type</legend>
-          <div className={`grid gap-1 ${kinds.length > 3 ? "grid-cols-2" : "grid-cols-3"} rounded-lg bg-page p-1`}>
-            {kinds.map((k) => (
-              <label
-                key={k}
-                className="flex min-h-10 cursor-pointer items-center justify-center rounded-md px-2 text-center text-sm text-muted has-checked:bg-surface has-checked:font-medium has-checked:text-ink has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-income"
-              >
-                <input type="radio" name="kind" className="sr-only" checked={kind === k} onChange={() => setKind(k)} />
-                {k === "savings" ? "Épargne" : k === "transfer" ? "Entre comptes" : KIND_LABELS[k]}
-              </label>
-            ))}
-          </div>
-        </fieldset>
+        {transaction?.card ? (
+          <p className="text-sm text-muted">{refund ? "Remboursement" : "Achat"} par carte à débit différé.</p>
+        ) : (
+          <fieldset>
+            <legend className="mb-1 text-sm font-medium">Type</legend>
+            <div className={`grid gap-1 ${kinds.length > 3 ? "grid-cols-2" : "grid-cols-3"} rounded-lg bg-page p-1`}>
+              {kinds.map((k) => (
+                <label
+                  key={k}
+                  className="flex min-h-10 cursor-pointer items-center justify-center rounded-md px-2 text-center text-sm text-muted has-checked:bg-surface has-checked:font-medium has-checked:text-ink has-checked:shadow-sm has-focus-visible:outline-2 has-focus-visible:outline-income"
+                >
+                  <input
+                    type="radio"
+                    name="kind"
+                    className="sr-only"
+                    checked={kind === k}
+                    onChange={() => setKind(k)}
+                  />
+                  {k === "savings"
+                    ? "Épargne"
+                    : k === "transfer"
+                      ? "Entre comptes"
+                      : k === "card"
+                        ? "Débit carte"
+                        : KIND_LABELS[k]}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+        {kind === "card" && (
+          <p className="text-sm text-muted">
+            Règle les achats par carte déjà enregistrés un par un : seule la part sans détail compte comme dépense.
+          </p>
+        )}
         {(accounts.length > 1 || newTransfer) && (
           <Field label={newTransfer ? "Depuis le compte" : "Compte"}>
             <select className="field" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
@@ -112,10 +148,29 @@ export function TransactionForm({
         )}
         {kind === "savings" && (
           <>
+            {savings.length > 0 && (
+              <Field
+                label="Livret"
+                hint={
+                  livret && isIncluded(date, livret)
+                    ? `Déjà compris dans le solde saisi au ${formatDay(livret.balanceDate)} : le solde du livret ne changera pas.`
+                    : undefined
+                }
+              >
+                <select className="field" value={savingsId} onChange={(e) => setSavingsId(e.target.value)}>
+                  <option value="">Non précisé</option>
+                  {savings.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
             <Field label="Objectif">
               <select className="field" value={goalId} onChange={(e) => setGoalId(e.target.value)}>
                 <option value="">Aucun objectif</option>
-                {goals.map((g) => (
+                {availableGoals.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name}
                   </option>

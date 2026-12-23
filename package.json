@@ -15,8 +15,10 @@
     "@fontsource-variable/schibsted-grotesk": "^5.3.1",
     "lucide-react": "^1.94.0",
     "papaparse": "^5.7.2",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "read-excel-file": "^9.3.32",
     "recharts": "^3.11.3"
   },
   "devDependencies": {
@@ -26,6 +28,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "fflate": "^0.8.4",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
     "vite": "^8.4.5",

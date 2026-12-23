@@ -32,7 +32,7 @@ export function AccountForm({
       <form onSubmit={submit} className="space-y-4">
         {!account && (
           <p className="text-sm text-muted">
-            Ajoutez ici vos comptes courants. Les livrets se suivent avec les virements d'épargne et les objectifs.
+            Ajoutez ici vos comptes courants. Vos livrets s'ajoutent dans « Mon épargne ».
           </p>
         )}
         <Field label="Nom">

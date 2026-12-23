@@ -1,5 +1,6 @@
 import Papa from "papaparse";
-import { parseAmount, parseDate } from "./format";
+import { normalize, parseAmount, parseDate } from "./format";
+import { StatementError, type Structure } from "./statementError";
 import type { Kind, Transaction } from "./types";
 
 export interface CsvRow {
@@ -12,21 +13,41 @@ export interface CsvRow {
 export interface CsvResult {
   rows: CsvRow[];
   errors: { line: number; reason: string }[];
+  /** Texte placé avant les titres de colonnes, sans accents ni majuscules. */
+  title?: string;
+  /** Banque reconnue à ses titres de colonnes. */
+  layout?: "Crédit Agricole" | "Boursorama";
+  /** Soldes avant et après les opérations du relevé, en centimes. */
+  opening?: number;
+  closing?: number;
+  closingDate?: string;
+  /** Comparaison avec les soldes imprimés, pour un relevé PDF. */
+  check?: { ok: boolean; message: string; structure?: Structure };
 }
 
-const normalize = (s: string) =>
-  s
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .replace(/^\uFEFF/, "")
-    .trim()
-    .toLowerCase();
-
+/** Titres de colonnes reconnus, après suppression des accents et des majuscules. */
 const HEADERS = {
-  date: ["date", "date operation", "date d'operation", "date de l'operation", "date comptable"],
-  label: ["libelle", "libelle operation", "libelle de l'operation", "description"],
-  amount: ["montant", "montant (eur)", "montant (€)", "montant eur", "montant(euros)", "montant en euros"],
+  date: /^date( ?op|( d.| de l.| )operation| comptable)?$/,
+  label: /^(libelle\b.*|label|description)$/,
+  amount: /^(montant\b.*|amount)$/,
+  debit: /^debit\b/,
+  credit: /^credit\b/,
 };
+type Columns = Record<keyof typeof HEADERS, number>;
+
+function findColumns(cells: string[]): Columns | null {
+  const titles = cells.map((c) => normalize(c).replace(/\s+/g, " "));
+  const find = (pattern: RegExp) => titles.findIndex((t) => pattern.test(t));
+  const cols = {
+    date: find(HEADERS.date),
+    label: find(HEADERS.label),
+    amount: find(HEADERS.amount),
+    debit: find(HEADERS.debit),
+    credit: find(HEADERS.credit),
+  };
+  const hasAmount = cols.amount >= 0 || (cols.debit >= 0 && cols.credit >= 0);
+  return cols.date >= 0 && cols.label >= 0 && hasAmount ? cols : null;
+}
 
 const SAVINGS = /\b(epargne|livret|ldds?|lep|pel|cel|pea|assurance[ -]vie)\b/;
 const NOT_SAVINGS = /\b(interets?|frais|cotisation)\b/;
@@ -46,37 +67,84 @@ export function decodeCsv(bytes: ArrayBuffer): string {
   }
 }
 
-export function parseCsv(text: string): CsvResult {
-  for (const delimiter of [";", ",", "\t", "|"]) {
-    const lines = Papa.parse<string[]>(text, { delimiter }).data;
-    // Certaines banques placent des lignes d'information avant l'en-tête.
-    for (let h = 0; h < Math.min(lines.length, 20); h++) {
-      const cells = lines[h]!.map(normalize);
-      const find = (names: string[]) => cells.findIndex((c) => names.includes(c));
-      const cols = { date: find(HEADERS.date), label: find(HEADERS.label), amount: find(HEADERS.amount) };
-      if (cols.date >= 0 && cols.label >= 0 && cols.amount >= 0) return readRows(lines, h, cols);
-    }
-  }
-  throw new Error("Colonnes introuvables. Le fichier doit contenir une ligne d'en-tête avec Date, Libellé et Montant.");
+export function parseCsv(text: string): CsvResult[] {
+  const tables = [";", ",", "\t", "|"].map((delimiter) => Papa.parse<string[]>(text, { delimiter }).data);
+  const table = tables.find((lines) => headerIndex(lines) >= 0);
+  // Sans en-tête reconnu, on garde le découpage qui donne le plus de colonnes pour décrire le fichier.
+  const width = (lines: string[][]) => lines.reduce((sum, cells) => sum + cells.length, 0);
+  return parseTables(table ?? tables.toSorted((a, b) => width(b) - width(a))[0]!, true);
 }
 
-function readRows(lines: string[][], header: number, cols: { date: number; label: number; amount: number }): CsvResult {
+/** Certaines banques placent des lignes d'information avant l'en-tête. */
+const headerIndex = (lines: string[][]) => lines.slice(0, 40).findIndex((cells) => findColumns(cells) !== null);
+
+/**
+ * Lit chaque compte du tableau : une banque peut en mettre plusieurs à la suite, avec leurs titres.
+ * `strictWidth` : refuse les lignes plus longues que l'en-tête, signe d'un CSV mal découpé.
+ */
+export function parseTables(lines: string[][], strictWidth = false): CsvResult[] {
+  const first = headerIndex(lines);
+  if (first < 0)
+    throw new StatementError(
+      "Colonnes introuvables. Le fichier doit contenir une ligne d'en-tête avec Date, Libellé et Montant (ou Débit et Crédit).",
+      lines.slice(0, 40).map((cells) => cells.map((text) => ({ text }))),
+    );
+  const headers = lines.flatMap((cells, i) => (i >= first && findColumns(cells) ? [i] : []));
+  let start = 0;
+  return headers.map((header, n) => {
+    const cols = findColumns(lines[header]!)!;
+    let end = headers[n + 1] ?? lines.length;
+    // Les lignes sans date juste avant l'en-tête suivant présentent le compte suivant.
+    if (n + 1 < headers.length) while (end > header + 1 && !parseDate(lines[end - 1]![cols.date] ?? "")) end--;
+    const result = readRows(lines, header, end, cols, strictWidth);
+    const intro = lines.slice(start, header);
+    start = end;
+    result.title = intro.map((cells) => normalize(cells.join(" ")).replace(/\s+/g, " ").trim()).join("\n");
+    const titles = lines[header]!.map(normalize);
+    if (titles.includes("debit euros") && titles.includes("credit euros")) result.layout = "Crédit Agricole";
+    if (titles.includes("dateop") && titles.includes("dateval")) result.layout = "Boursorama";
+    const balance = readBalance(intro);
+    if (balance) {
+      result.closing = balance.cents;
+      result.closingDate = balance.date;
+      // Avec une ligne illisible, le solde de départ calculé serait faux.
+      if (result.errors.length === 0) result.opening = balance.cents - result.rows.reduce((s, r) => s + r.amount, 0);
+    }
+    return result;
+  });
+}
+
+/** Ligne « Solde au 22/12/2026 : 1 234,56 € » placée avant le tableau. */
+function readBalance(intro: string[][]): { cents: number; date?: string } | undefined {
+  for (const cells of intro) {
+    const text = cells.join(" ").replace(/\s+/g, " ").trim();
+    if (!/^solde\b/.test(normalize(text))) continue;
+    const rest = text.replace(/\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/, "|");
+    const amount = /[-+]?\s?\d[\d\s.\u00a0\u202f]*(?:[.,]\d{1,2})?\s*(?:€|eur)?\s*$/i.exec(rest)?.[0];
+    const cents = amount === undefined ? null : parseAmount(amount.trim());
+    const date = /\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/.exec(text)?.[0];
+    if (cents !== null) return { cents, date: (date && parseDate(date)) || undefined };
+  }
+  return undefined;
+}
+
+function readRows(lines: string[][], header: number, end: number, cols: Columns, strictWidth: boolean): CsvResult {
   const result: CsvResult = { rows: [], errors: [] };
   const width = lines[header]!.length;
-  for (let i = header + 1; i < lines.length; i++) {
+  for (let i = header + 1; i < end; i++) {
     const cells = lines[i]!;
     if (cells.every((c) => !c.trim())) continue;
     const fail = (reason: string) => result.errors.push({ line: i + 1, reason });
 
     // Ex. "01/02/2026,Courses,-12,50" : sans ce contrôle, on importerait -12 €.
-    if (cells.slice(width).some((c) => c.trim())) {
+    if (strictWidth && cells.slice(width).some((c) => c.trim())) {
       fail("trop de colonnes (virgule décimale sans guillemets ?)");
       continue;
     }
     const date = parseDate(cells[cols.date] ?? "");
-    const amount = parseAmount(cells[cols.amount] ?? "");
+    const { amount, raw } = readAmount(cells, cols);
     if (!date) fail(`date illisible « ${cells[cols.date] ?? ""} »`);
-    else if (amount === null) fail(`montant illisible « ${cells[cols.amount] ?? ""} »`);
+    else if (amount === null) fail(`montant illisible « ${raw} »`);
     else if (amount === 0) fail("montant nul");
     else {
       const label = (cells[cols.label] ?? "").replace(/\s+/g, " ").trim() || "Sans libellé";
@@ -84,6 +152,19 @@ function readRows(lines: string[][], header: number, cols: { date: number; label
     }
   }
   return result;
+}
+
+function readAmount(cells: string[], cols: Columns): { amount: number | null; raw: string } {
+  if (cols.amount >= 0) {
+    const raw = cells[cols.amount] ?? "";
+    return { amount: parseAmount(raw), raw };
+  }
+  const debit = (cells[cols.debit] ?? "").trim();
+  const credit = (cells[cols.credit] ?? "").trim();
+  const [out, into] = [parseAmount(debit || "0"), parseAmount(credit || "0")];
+  // Selon les banques, le débit est écrit avec ou sans signe moins.
+  const readable = (debit || credit) && out !== null && into !== null && !(out && into);
+  return { amount: readable ? Math.abs(into) - Math.abs(out) : null, raw: [debit, credit].filter(Boolean).join(" / ") };
 }
 
 /**

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { decodeCsv, findDuplicates, findTransfers, guessKind, parseCsv } from "./csv";
 import { parseAmount, parseDate } from "./format";
+import { attachTransfers, ceilingStatus, guessSavings, savingsBalances } from "./savings";
 import { balances, goalSaved, monthRange, monthStats, shiftMonth } from "./stats";
-import { defaultData, isFinanceData, parseBackup } from "./data";
+import { defaultData, isFinanceData, parseBackup, readFinanceData } from "./data";
 import type { FinanceData } from "./types";
 
 describe("parseAmount", () => {
@@ -36,9 +37,11 @@ describe("parseDate", () => {
   ])("%s", (raw, iso) => expect(parseDate(raw)).toBe(iso));
 });
 
+const parseOne = (text: string) => parseCsv(text)[0]!;
+
 describe("parseCsv", () => {
   it("lit un export français avec préambule et BOM", () => {
-    const { rows, errors } = parseCsv(
+    const { rows, errors } = parseOne(
       '\uFEFFCompte n° 123\r\n\r\nDate;Libellé;Montant\r\n01/02/2026;"CB; CAFÉ";-3,50\r\n02/02/2026;SALAIRE;2 000,00\r\n',
     );
     expect(errors).toEqual([]);
@@ -49,13 +52,42 @@ describe("parseCsv", () => {
   });
 
   it("accepte la virgule comme séparateur et un autre ordre de colonnes", () => {
-    expect(parseCsv('Montant,Date,Libelle\n"-12,50",2026-01-03,Pain').rows[0]).toMatchObject({ amount: -1250 });
+    expect(parseOne('Montant,Date,Libelle\n"-12,50",2026-01-03,Pain').rows[0]).toMatchObject({ amount: -1250 });
   });
 
   it("signale les lignes fautives au lieu de les tronquer", () => {
-    const { rows, errors } = parseCsv("Date,Libellé,Montant\n01/02/2026,Courses,-12,50\nhier,X,-1\n01/02/2026,Y,-1");
+    const { rows, errors } = parseOne("Date,Libellé,Montant\n01/02/2026,Courses,-12,50\nhier,X,-1\n01/02/2026,Y,-1");
     expect(rows).toHaveLength(1);
     expect(errors.map((e) => e.line)).toEqual([2, 3]);
+  });
+
+  it("lit les colonnes Débit et Crédit, avec ou sans signe", () => {
+    const { rows, errors } = parseOne(
+      'Solde au 05/12/2026;1 000,00 €\n\nDate;Libellé;Débit euros;Crédit euros;\n01/12/2026;"CB\n  PAIN";3,50;;\n02/12/2026;VIR;;20,00;\n03/12/2026;GAZ;-40,00;;\n04/12/2026;X;1,00;2,00;\n',
+    );
+    expect(rows.map((r) => [r.label, r.amount])).toEqual([
+      ["CB PAIN", -350],
+      ["VIR", 2000],
+      ["GAZ", -4000],
+    ]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("lit les titres de colonnes en anglais", () => {
+    const text =
+      'dateOp;dateVal;label;category;amount;accountbalance\n2026-12-01;2026-12-02;"CARTE";Courses;-12,50;99.10';
+    expect(parseOne(text).rows).toMatchObject([{ date: "2026-12-01", label: "CARTE", amount: -1250 }]);
+  });
+
+  it("sépare les comptes placés à la suite dans un même fichier, avec leur solde", () => {
+    const one = (name: string, solde: string) =>
+      `${name}\nSolde au 05/12/2026 ${solde} €\n\nDate;Libellé;Débit euros;Crédit euros\n01/12/2026;A;1,00;\n`;
+    const results = parseCsv(one("Compte de Dépôt", "1 234,56") + "\n" + one("Livret A", "-10,00"));
+    expect(results).toMatchObject([
+      { closing: 123_456, opening: 123_556, closingDate: "2026-12-05", errors: [], layout: "Crédit Agricole" },
+      { closing: -1000, errors: [] },
+    ]);
+    expect(results[1]!.title).toContain("livret a");
   });
 
   it("refuse un fichier sans les colonnes attendues", () => {
@@ -107,24 +139,43 @@ describe("findTransfers", () => {
 
 describe("statistiques", () => {
   const data: FinanceData = {
-    version: 2,
+    version: 3,
     accounts: [
       { id: "a", name: "Perso", initial: 10_000 },
       { id: "b", name: "Joint", initial: 0 },
     ],
+    savings: [{ id: "s", name: "Livret A", type: "livret-a", balance: 5_000, balanceDate: "2026-02-02" }],
     goals: [{ id: "g", name: "Vacances", target: 100_000, initial: 5_000 }],
     transactions: [
       { id: "1", accountId: "a", date: "2026-02-01", label: "Salaire", amount: 200_000, kind: "income" },
       { id: "2", accountId: "a", date: "2026-02-02", label: "Loyer", amount: -80_000, kind: "expense" },
-      { id: "3", accountId: "a", date: "2026-02-03", label: "Épargne", amount: -50_000, kind: "savings", goalId: "g" },
-      { id: "4", accountId: "a", date: "2026-02-04", label: "Retrait", amount: 10_000, kind: "savings", goalId: "g" },
+      {
+        id: "3",
+        accountId: "a",
+        date: "2026-02-03",
+        label: "Épargne",
+        amount: -50_000,
+        kind: "savings",
+        goalId: "g",
+        savingsId: "s",
+      },
+      {
+        id: "4",
+        accountId: "a",
+        date: "2026-02-04",
+        label: "Retrait",
+        amount: 10_000,
+        kind: "savings",
+        goalId: "g",
+        savingsId: "s",
+      },
     ],
   };
 
   it("un virement d'épargne ne change pas le solde total", () => {
-    expect(balances(data)).toMatchObject({ savings: 45_000, total: 135_000, unmatchedTransfers: 0 });
+    expect(balances(data)).toMatchObject({ savings: { total: 45_000 }, total: 135_000, unmatchedTransfers: 0 });
     expect(balances(data).byAccount.get("a")).toBe(90_000);
-    expect(goalSaved(data.goals[0]!, data.transactions)).toBe(45_000);
+    expect(goalSaved(data.goals[0]!, data.transactions, new Map())).toBe(45_000);
   });
 
   it("calcule le taux d'épargne net du mois", () => {
@@ -147,6 +198,64 @@ describe("statistiques", () => {
 
   it("refuse une opération rattachée à un compte inconnu", () => {
     expect(isFinanceData({ ...data, accounts: [data.accounts[1]!] })).toBe(false);
+  });
+
+  it("n'ajoute au livret que les virements postérieurs au solde saisi", () => {
+    const at = (balanceDate: string) =>
+      savingsBalances({ ...data, savings: [{ ...data.savings[0]!, balanceDate }] }).byId.get("s");
+    expect(at("2026-02-02")).toBe(45_000);
+    expect(at("2026-02-03")).toBe(-5_000);
+    expect(at("2026-02-04")).toBe(5_000);
+  });
+
+  it("sépare l'épargne disponible, bloquée et sans livret", () => {
+    const pel = { id: "p", name: "PEL", type: "pel" as const, balance: 700, balanceDate: "2026-01-01" };
+    const orphan = { ...data.transactions[2]!, id: "9", savingsId: undefined, amount: -30 };
+    const result = savingsBalances({
+      savings: [...data.savings, pel],
+      transactions: [...data.transactions, orphan],
+    });
+    expect(result).toMatchObject({ available: 45_000, locked: 700, unassigned: 30, total: 45_730 });
+  });
+
+  it("un objectif relié à un livret suit son solde", () => {
+    const goal = { ...data.goals[0]!, savingsId: "s" };
+    expect(goalSaved(goal, data.transactions, new Map([["s", 777]]))).toBe(777);
+    expect(goalSaved(goal, data.transactions, new Map())).toBe(45_000);
+  });
+
+  it("reconnaît le livret d'après le libellé, sans deviner en cas de doute", () => {
+    const livret = (id: string, type: "livret-a" | "ldds", name: string) => ({
+      ...{ id, type, name, balance: 0, balanceDate: "2026-01-01" },
+    });
+    const list = [livret("1", "livret-a", "Livret A"), livret("2", "ldds", "Écolo")];
+    expect(guessSavings("VIR LIVRET A", list)).toBe("1");
+    expect(guessSavings("VIR LDD", list)).toBe("2");
+    expect(guessSavings("virement ecolo", list)).toBe("2");
+    expect(guessSavings("VIR EPARGNE", list)).toBeUndefined();
+    expect(guessSavings("VIR EPARGNE", list.slice(0, 1))).toBe("1");
+    expect(guessSavings("VIR PEL", list)).toBeUndefined();
+    expect(guessSavings("VIR LIVRET A", [...list, livret("3", "livret-a", "Livret de Zoé")])).toBe("1");
+  });
+
+  it("rattache les virements existants à un nouveau livret", () => {
+    const loose = { ...data, transactions: data.transactions.map((t) => ({ ...t, savingsId: undefined })) };
+    expect(attachTransfers(loose).transactions.map((t) => t.savingsId)).toEqual([undefined, undefined, "s", "s"]);
+  });
+
+  it("signale l'approche du plafond", () => {
+    expect(ceilingStatus("ldds", 1_079_999)).toBeNull();
+    expect(ceilingStatus("ldds", 1_080_000)).toBe("near");
+    expect(ceilingStatus("ldds", 1_200_000)).toBe("reached");
+    expect(ceilingStatus("livret", 9_999_999)).toBeNull();
+  });
+
+  it("convertit la version 2 sans changer le solde total", () => {
+    const { savings: _, ...rest } = data;
+    const old = { ...rest, version: 2, transactions: data.transactions.map(({ savingsId: _s, ...t }) => t) };
+    const migrated = readFinanceData(old)!;
+    expect(migrated.savings).toMatchObject([{ balance: 5_000, balanceDate: "2026-02-02" }]);
+    expect(balances(migrated).total).toBe(135_000);
   });
 
   it("passe les années", () => {
