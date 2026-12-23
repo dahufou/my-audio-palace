@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { overdueCards, settleCards } from "./cards";
 import { defaultData, isFinanceData } from "./data";
-import { applyImport, guessDestination, planImport, type ImportFile } from "./import";
+import { applyImport, guessDestination, guessDestinations, planImport, type ImportFile } from "./import";
 import type { Statement } from "./statement";
 import { balances, monthStats } from "./stats";
 import type { FinanceData, Transaction } from "./types";
@@ -20,7 +20,7 @@ const file = (rows: Row[], more: Partial<Statement> = {}): ImportFile => ({
 });
 function run(data: FinanceData, ...files: ImportFile[]) {
   const ids = files.map((f) => f.statement.rows.map(() => `id${n++}`));
-  const to = files.map((f) => guessDestination(f, data));
+  const to = guessDestinations(files, data);
   const plan = planImport(data, files, to, new Map(), ids);
   const after = applyImport(data, plan);
   expect(isFinanceData(after)).toBe(true);
@@ -113,10 +113,33 @@ describe("import de plusieurs relevés", () => {
     expect(balances(older).total).toBe(197_000);
   });
 
+  it("ne mélange pas deux comptes de la même banque", () => {
+    const a = () => file([["2026-12-01", "A", -100]], { ref: "0011", opening: 600, closing: 500 });
+    const b = () => file([["2026-12-02", "B", -50]], { ref: "0022", opening: 950, closing: 900 });
+    const { after } = run(defaultData(), a(), b());
+    expect(after.accounts.map((x) => [x.name, x.initial])).toEqual([
+      ["Crédit Agricole …0011", 600],
+      ["Crédit Agricole …0022", 950],
+    ]);
+    // Un compte nommé par l'utilisateur : impossible de deviner lequel des deux c'est.
+    const named = defaultData();
+    named.accounts[0]!.name = "Compte courant CA";
+    expect(guessDestinations([a(), b()], named)).toEqual(["", ""]);
+    const main = "account:compte-principal" as const;
+    const plan = planImport(named, [a(), b()], [main, main], new Map(), [["x"], ["y"]]);
+    expect(plan.accounts[0]!.reasons[0]).toMatch(/2 comptes différents/);
+  });
+
+  it("explique un écart dû à d'anciennes opérations", () => {
+    const old = run(defaultData(), file([["2026-01-05", "ESSAI", -1_000]])).after;
+    expect(run(old, account()).plan.accounts[0]!.reasons[0]).toMatch(/déjà 1 opération.*Tout effacer/);
+  });
+
   it("signale un relevé manquant", () => {
     const gap = file([["2027-02-05", "GAZ", -1_000]], { opening: 50_000, closing: 49_000 });
     const { plan } = run(defaultData(), account(), gap);
     expect(plan.accounts[0]).toMatchObject({ computed: 196_000, expected: 49_000 });
+    expect(plan.accounts[0]!.reasons).toEqual([expect.stringMatching(/manque un relevé entre/)]);
   });
 
   it("met à jour le solde d'un livret sans importer ses opérations", () => {

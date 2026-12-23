@@ -2,8 +2,9 @@ import { useMemo, useState } from "react";
 import { formatDay, formatMoney, formatSigned } from "../lib/format";
 import {
   accountOf,
-  guessDestination,
+  guessDestinations,
   newAccountId,
+  newAccountName,
   owedAfter,
   planImport,
   type Destination,
@@ -33,7 +34,7 @@ export function ImportDialog({
   onClose: () => void;
 }) {
   const [ids] = useState(() => files.map((f) => f.statement.rows.map(newId)));
-  const [destinations, setDestinations] = useState(() => files.map((f) => guessDestination(f, data)));
+  const [destinations, setDestinations] = useState(() => guessDestinations(files, data));
   const [changes, setChanges] = useState(() => new Map<string, RowChange>());
   const plan = useMemo(
     () => planImport(data, files, destinations, changes, ids),
@@ -43,10 +44,17 @@ export function ImportDialog({
 
   const patch = (id: string, change: RowChange) =>
     setChanges((all) => new Map(all).set(id, { ...all.get(id), ...change }));
-  const newBanks = BANKS.filter((b) => destinations.some((d) => accountOf(d) === newAccountId(b)) || !hasBank(data, b));
+  const newIds = new Set([
+    ...BANKS.filter((b) => !hasBank(data, b)).map((b) => newAccountId(b)),
+    ...files.flatMap(({ statement: { bank, ref, type } }) =>
+      bank && ref && type === "account" ? newAccountId(bank, ref) : [],
+    ),
+    ...destinations.flatMap((d) => accountOf(d) ?? []),
+  ]);
+  for (const a of data.accounts) newIds.delete(a.id);
   const accounts = [
     ...data.accounts.map((a) => ({ id: a.id, name: a.name })),
-    ...newBanks.map((b) => ({ id: newAccountId(b), name: `${b} (nouveau compte)` })),
+    ...[...newIds].map((id) => ({ id, name: `${newAccountName(id)} (nouveau compte)` })),
   ];
   const undecided = destinations.includes("");
   const count = plan.added.length;
@@ -66,6 +74,7 @@ export function ImportDialog({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1 basis-60">
                   <p className="font-medium break-words">{name}</p>
+                  {statement.ref && <p className="text-muted">Compte n° …{statement.ref}</p>}
                   <p className="text-muted">
                     {plural(statement.rows.length, "opération lue", "opérations lues")}
                     {dates.length > 0 && `, du ${formatDay(dates[0]!)} au ${formatDay(dates.at(-1)!)}`}
@@ -150,13 +159,22 @@ export function ImportDialog({
             const gap = a.expected === undefined ? 0 : a.computed - a.expected;
             const left = owed.get(a.id) ?? 0;
             return (
-              <p key={a.id} className={`rounded-lg p-3 ${gap ? "bg-notice" : "bg-page"}`}>
+              <div key={a.id} className={`rounded-lg p-3 ${gap ? "bg-notice" : "bg-page"}`}>
                 {a.name} : {formatMoney(a.computed)}
                 {a.expected !== undefined && !gap && ", identique au solde de la banque"}
-                {gap !== 0 &&
-                  `, alors que la banque indique ${formatMoney(a.expected!)}. Il manque sans doute un relevé, ou des opérations sont en double`}
-                .{left > 0 && ` Achats par carte restant à prélever : ${formatMoney(left)}.`}
-              </p>
+                {gap !== 0 && `, alors que la banque indique ${formatMoney(a.expected!)}`}.
+                {left > 0 && ` Achats par carte restant à prélever : ${formatMoney(left)}.`}
+                {gap !== 0 && (
+                  <ul className="mt-2 list-disc space-y-1 pl-5">
+                    {a.reasons.map((r) => (
+                      <li key={r}>{r}</li>
+                    ))}
+                    {a.reasons.length === 0 && (
+                      <li>Il manque sans doute un relevé, ou des opérations sont en double.</li>
+                    )}
+                  </ul>
+                )}
+              </div>
             );
           })}
         </div>

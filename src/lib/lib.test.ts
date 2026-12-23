@@ -79,6 +79,14 @@ describe("parseCsv", () => {
     expect(parseOne(text).rows).toMatchObject([{ date: "2026-12-01", label: "CARTE", amount: -1250 }]);
   });
 
+  it("calcule le solde de départ malgré une ligne à zéro ou un total", () => {
+    const read = (row: string) =>
+      parseOne(`Solde au 05/12/2026 100,00 €\nDate;Libellé;Débit;Crédit\n01/12/2026;A;500,00;\n${row}\n`).opening;
+    expect(read("02/12/2026;INFO;0,00;")).toBe(60_000);
+    expect(read(";Total;500,00;")).toBe(60_000);
+    expect(read("02/12/2026;B;illisible;")).toBeUndefined();
+  });
+
   it("sépare les comptes placés à la suite dans un même fichier, avec leur solde", () => {
     const one = (name: string, solde: string) =>
       `${name}\nSolde au 05/12/2026 ${solde} €\n\nDate;Libellé;Débit euros;Crédit euros\n01/12/2026;A;1,00;\n`;

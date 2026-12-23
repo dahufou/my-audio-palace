@@ -33,7 +33,15 @@ export interface PlannedRow {
 
 export interface ImportPlan {
   files: { rows: PlannedRow[]; note?: string }[];
-  accounts: { id: string; name: string; isNew: boolean; initial?: number; computed: number; expected?: number }[];
+  accounts: {
+    id: string;
+    name: string;
+    isNew: boolean;
+    initial?: number;
+    computed: number;
+    expected?: number;
+    reasons: string[];
+  }[];
   savings: SavingsAccount[];
   added: Transaction[];
   /** Opérations déjà enregistrées dont le type change (virement ou prélèvement reconnu). */
@@ -44,7 +52,16 @@ const BANK_NAMES: Record<Bank, RegExp> = { "Crédit Agricole": /agricole|\bca\b/
 const SETTLEMENT =
   /\bdiffere\b|\breleves? (de |des |de la |de vos )?(cartes?|cb)\b|\b(achats|depenses|factures|prelevement|prlv|reglement|total|encours) (de |des |de la |de vos |par )?(cartes?|cb)\b/;
 
-export const newAccountId = (bank: Bank) => `nouveau-${normalize(bank).replace(/\W+/g, "-")}`;
+export const newAccountId = (bank: Bank, ref?: string) =>
+  `nouveau-${normalize(bank).replace(/\W+/g, "-")}${ref ? `-${ref}` : ""}`;
+
+/** Nom d'un compte à créer, retrouvé d'après son identifiant. */
+export function newAccountName(id: string): string {
+  const bank = (Object.keys(BANK_NAMES) as Bank[]).find((b) => id.startsWith(newAccountId(b)));
+  if (!bank) return "Compte";
+  const ref = id.slice(newAccountId(bank).length + 1);
+  return ref ? `${bank} …${ref}` : bank;
+}
 export const accountOf = (d: Destination) => /^(?:account|card):(.+)$/.exec(d)?.[1];
 
 /** Compte tout neuf, jamais utilisé : on le renomme plutôt que d'en laisser un vide. */
@@ -71,6 +88,30 @@ export function guessDestination({ statement }: ImportFile, data: FinanceData): 
   }
   return data.accounts.length === 1 ? `${side}:${data.accounts[0]!.id}` : "";
 }
+
+/** Répartit tous les relevés, sans jamais mélanger deux comptes différents de la même banque. */
+export function guessDestinations(files: ImportFile[], data: FinanceData): Destination[] {
+  const guesses = files.map((f) => guessDestination(f, data));
+  return files.map((file, i): Destination => {
+    const guess = guesses[i]!;
+    const { ref, bank } = file.statement;
+    if (!guess.startsWith("account:")) return guess;
+    const same = files.filter((_, j) => guesses[j] === guess);
+    if (!ref || new Set(same.flatMap((f) => f.statement.ref ?? [])).size < 2) return guess;
+    const id = accountOf(guess)!;
+    // Compte à créer : chaque numéro a le sien. Compte existant : seul le bon numéro y va.
+    if (!data.accounts.some((a) => a.id === id)) return bank ? `account:${newAccountId(bank, ref)}` : "";
+    const known = same.filter((f) => seenIn(f, data, id) >= 2).map((f) => f.statement.ref);
+    if (known.includes(ref)) return guess;
+    return known.length > 0 && bank ? `account:${newAccountId(bank, ref)}` : "";
+  });
+}
+
+const seenIn = ({ statement }: ImportFile, data: FinanceData, accountId: string) =>
+  findDuplicates(
+    statement.rows,
+    data.transactions.filter((t) => t.accountId === accountId && !t.card),
+  ).filter(Boolean).length;
 
 const days = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86_400_000;
 const sum = (list: { amount: number }[]) => list.reduce((total, x) => total + x.amount, 0);
@@ -236,7 +277,6 @@ function planAccounts(plan: ImportPlan, data: FinanceData, order: { file: Import
   const unused = unusedAccount(data);
   for (const id of new Set(order.flatMap(({ to }) => accountOf(to) ?? []))) {
     const known = data.accounts.find((a) => a.id === id);
-    const bank = (Object.keys(BANK_NAMES) as Bank[]).find((b) => newAccountId(b) === id);
     const before = data.transactions.filter((t) => t.accountId === id && !t.card);
     const own = [...before, ...plan.added.filter((t) => t.accountId === id && !t.card)];
     const files = order.filter(({ to, file }) => to === `account:${id}` && file.statement.rows.length > 0);
@@ -249,13 +289,23 @@ function planAccounts(plan: ImportPlan, data: FinanceData, order: { file: Import
 
     const latest = files.map((f) => f.file).sort((a, b) => lastDate(b).localeCompare(lastDate(a)))[0];
     const comparable = latest && own.every((t) => t.date <= lastDate(latest));
+    const computed = (initial ?? known?.initial ?? 0) + sum(own);
+    const expected = comparable ? latest.statement.closing : undefined;
     plan.accounts.push({
+      reasons:
+        expected === undefined || computed === expected
+          ? []
+          : explain(
+              files.map((f) => f.file),
+              before,
+              own,
+            ),
       id,
-      name: known?.name ?? bank ?? "Compte",
+      name: known?.name ?? newAccountName(id),
       isNew: !known,
       initial,
-      computed: (initial ?? known?.initial ?? 0) + sum(own),
-      expected: comparable ? latest.statement.closing : undefined,
+      computed,
+      expected,
     });
   }
   const created = plan.accounts.find((a) => a.isNew);
@@ -264,6 +314,42 @@ function planAccounts(plan: ImportPlan, data: FinanceData, order: { file: Import
     for (const t of plan.added) if (t.accountId === created.id) t.accountId = unused.id;
     created.id = unused.id;
   }
+}
+
+/** Causes possibles d'un écart avec le solde de la banque, de la plus sûre à la moins sûre. */
+function explain(files: ImportFile[], before: Transaction[], own: Transaction[]): string[] {
+  const reasons: string[] = [];
+  const refs = new Set(files.flatMap((f) => f.statement.ref ?? []));
+  if (refs.size > 1)
+    reasons.push(
+      `Ces relevés viennent de ${refs.size} comptes différents (${[...refs].map((r) => `…${r}`).join(", ")}). Choisissez un compte pour chacun.`,
+    );
+  if (before.length > 0) {
+    const first = files[0] && firstDate(files[0]);
+    const older = before.filter((t) => first && t.date < first).length;
+    reasons.push(
+      `Ce compte contient déjà ${before.length} opération(s)${older ? `, dont ${older} avant ce relevé` : ""}. Si elles viennent d'un ancien essai, annulez puis utilisez « Mes données > Tout effacer ».`,
+    );
+  }
+  const bad = files.reduce((n, f) => n + f.statement.errors.filter((e) => !e.harmless).length, 0);
+  if (bad > 0) reasons.push(`${bad} ligne(s) illisible(s) manquent dans le total : voir « lignes ignorées ».`);
+  const labels = new Map<string, Set<string>>();
+  for (const t of own) {
+    const key = `${t.date}|${t.amount}`;
+    labels.set(key, (labels.get(key) ?? new Set()).add(normalize(t.label)));
+  }
+  const similar = [...labels.values()].filter((l) => l.size > 1).length;
+  if (similar > 0 && (files.length > 1 || before.length > 0))
+    reasons.push(
+      `${similar} montant(s) reviennent le même jour avec un libellé différent : des doublons sont possibles.`,
+    );
+  files.forEach((f, i) => {
+    const next = files[i + 1];
+    if (!next || refs.size > 1 || f.statement.closing === undefined || next.statement.opening === undefined) return;
+    if (firstDate(next) > lastDate(f) && f.statement.closing !== next.statement.opening)
+      reasons.push(`Il manque un relevé entre « ${f.name} » et « ${next.name} ».`);
+  });
+  return reasons;
 }
 
 /** Applique le plan. Réexécutable sans effet double, même si un autre appareil a changé les données. */

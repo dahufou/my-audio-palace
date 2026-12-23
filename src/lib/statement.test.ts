@@ -168,6 +168,8 @@ it("distingue compte, carte et livret", async () => {
   expect(await type("Encours carte à débit différé du compte courant")).toBe("card");
   expect(await type("", "releve-carte-decembre.csv")).toBe("card");
   expect(await type("Livret A n° 0000")).toBe("savings");
+  const csv = "Compte de Dépôt n° 000 1234 5678\nDate;Libellé;Montant\n01/12/2026;A;-1";
+  expect((await readStatement(new TextEncoder().encode(csv).buffer)).ref).toBe("5678");
 });
 
 it("anonymise tout sauf les titres de colonnes", async () => {
