@@ -15,6 +15,10 @@ export const defaultData = (): FinanceData => ({
   ],
 });
 
+/** Repart de zéro. Les livrets gardés retrouvent leur solde saisi, avant les virements importés. */
+export const clearedData = (d: FinanceData, keepSavings: boolean): FinanceData =>
+  keepSavings ? { ...defaultData(), savings: d.savings, goals: d.goals } : defaultData();
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 const isOptionalId = (v: unknown) => v === undefined || typeof v === "string";
 const isCents = (v: unknown): v is number => Number.isSafeInteger(v);
