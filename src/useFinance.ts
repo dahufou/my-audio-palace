@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { applyImport, type ImportPlan } from "./lib/import";
 import { attachTransfers } from "./lib/savings";
+import { clearedData } from "./lib/data";
 import { SyncStore } from "./lib/sync";
 import type { Account, FinanceData, Goal, SavingsAccount, Transaction } from "./lib/types";
 
@@ -49,6 +50,7 @@ export function useFinance() {
     reload: store.load,
     login: store.login,
     logout: store.logout,
+    clearAll: (keepSavings: boolean) => update((d) => clearedData(d, keepSavings)),
     replaceAll: (data: FinanceData) => update(() => data),
     addTransactions: (items: Omit<Transaction, "id">[]) => {
       const added = items.map((t) => ({ ...t, id: newId() }));

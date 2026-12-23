@@ -1,4 +1,4 @@
-import { Download, LogOut, Upload } from "lucide-react";
+import { Download, LogOut, Trash2, Upload } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
 import { parseBackup } from "../lib/data";
 import { today } from "../lib/format";
@@ -17,7 +17,15 @@ export function downloadBackup(data: FinanceData) {
 
 export function DataDialog({ finance, onClose }: { finance: Finance; onClose: () => void }) {
   const input = useRef<HTMLInputElement>(null);
+  const [clearing, setClearing] = useState(false);
+  const [keepSavings, setKeepSavings] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function clear() {
+    downloadBackup(finance.data);
+    finance.clearAll(keepSavings);
+    onClose();
+  }
 
   async function restore(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -61,7 +69,42 @@ export function DataDialog({ finance, onClose }: { finance: Finance; onClose: ()
         <button type="button" className="btn" disabled={finance.offline} onClick={() => void finance.logout()}>
           <LogOut size={16} /> Se déconnecter
         </button>
+        {!clearing && (
+          <button
+            type="button"
+            className="btn text-danger"
+            disabled={finance.offline}
+            onClick={() => setClearing(true)}
+          >
+            <Trash2 size={16} /> Tout effacer
+          </button>
+        )}
       </div>
+      {clearing && (
+        <div className="mt-4 rounded-lg bg-notice p-4 text-sm">
+          <p>
+            Tous les comptes et toutes les opérations ({finance.data.transactions.length}) seront effacés, sur tous vos
+            appareils. Une sauvegarde est téléchargée juste avant : gardez-la pour pouvoir revenir en arrière.
+          </p>
+          <label className="mt-3 flex items-center gap-2">
+            <input
+              type="checkbox"
+              className="size-4"
+              checked={keepSavings}
+              onChange={(e) => setKeepSavings(e.target.checked)}
+            />
+            Garder mes livrets et mes objectifs
+          </label>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="btn" onClick={() => setClearing(false)}>
+              Annuler
+            </button>
+            <button type="button" className="btn text-danger" disabled={finance.offline} onClick={clear}>
+              Effacer
+            </button>
+          </div>
+        </div>
+      )}
       {error && (
         <p role="alert" className="mt-3 text-sm text-danger">
           {error}
