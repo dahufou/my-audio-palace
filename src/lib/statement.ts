@@ -24,7 +24,10 @@ const CURRENT = /\bcompte (de |en )?(depot|courant|cheques?|joint|bancaire)\b|\b
 
 /** Lit un relevé CSV, Excel ou PDF. Le format est déduit du contenu, pas de l'extension. */
 export async function readStatements(name: string, bytes: ArrayBuffer): Promise<Statement[]> {
-  return (await readResults(bytes)).map((result) => ({ ...describe(name, result), ref: accountRef(result.title) }));
+  return (await readResults(bytes)).map((result) => ({
+    ...describe(name, result),
+    ref: result.accountNumber?.slice(-4) ?? accountRef(result.title),
+  }));
 }
 
 function accountRef(title = ""): string | undefined {

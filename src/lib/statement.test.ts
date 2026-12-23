@@ -92,6 +92,73 @@ describe("relevé PDF", () => {
   });
 });
 
+describe("relevé BoursoBank", () => {
+  // Chaque page commence par un encadré « Date … Montant … » qui n'est pas le tableau des opérations.
+  const box = (page: string): Text[] => [
+    [320, 820, "Extrait de votre compte en EUR"],
+    [46, 720, "Date"],
+    [94, 720, "N° de RIB"],
+    [262, 720, "Devise"],
+    [293, 720, "Période"],
+    [411, 720, "Montant du*"],
+    [472, 720, "TAEG*"],
+    [524, 720, "Page"],
+    [94, 710, "Banque"],
+    [128, 710, "Guichet"],
+    [162, 710, "N° de compte"],
+    [227, 710, "Clé RIB"],
+    [46, 700, "27/02/2026"],
+    [97, 700, "00000"],
+    [130, 700, "00000"],
+    [166, 700, "00000001234"],
+    [236, 700, "00"],
+    [266, 700, "EUR"],
+    [296, 700, "du 01/02/2026 au 27/02/2026"],
+    [420, 700, "200,00"],
+    [530, 700, page],
+  ];
+  const opening: Text[] = [
+    [120, 640, "SOLDE AU : 31/01/2026"],
+    [505, 640, "1.000,00"],
+  ];
+  const first = row(620, "02/02/2026", "PRLV GAZ", 445, "60,00");
+  const last: Text[] = [
+    ...row(620, "05/02/2026", "CARTE COURSES", 445, "40,00"),
+    ...row(605, "06/02/2026", "VIR SALAIRE", 505, "500,00"),
+    [120, 580, "Nouveau solde en EUR :"],
+    [505, 580, "1.400,00"],
+  ];
+  const split: Text[] = [
+    [40, 670, "Date"],
+    [120, 670, "Libellé"],
+    [440, 662, "Débit"],
+    [510, 662, "Crédit"],
+  ];
+  const short: Text[] = [
+    [40, 660, "Opérations"],
+    [440, 660, "Débit"],
+    [510, 660, "Crédit"],
+  ];
+
+  it.each([
+    ["titres sur chaque page", header(660), header(660)],
+    ["titres sur la première page seulement", header(660), []],
+    ["titres sur deux lignes", split, split],
+    ["titres sans Date ni Libellé", short, []],
+  ])("ne confond pas débit et crédit : %s", async (_, one, two) => {
+    const result = await readStatement(
+      pdf([...box("1/2"), ...one, ...opening, ...first], [...box("2/2"), ...two, ...last]),
+      "BoursoBank_2026-02-27_Releve_compte.pdf",
+    );
+    expect(result.rows.map((r) => [r.label, r.amount])).toEqual([
+      ["PRLV GAZ", -6000],
+      ["CARTE COURSES", -4000],
+      ["VIR SALAIRE", 50_000],
+    ]);
+    expect(result).toMatchObject({ check: { ok: true }, type: "account", bank: "Boursorama", ref: "1234" });
+  });
+});
+
 describe("relevé de carte", () => {
   it("lit une seule colonne Montant, remet les achats en négatif et contrôle le total", async () => {
     const result = await readStatement(

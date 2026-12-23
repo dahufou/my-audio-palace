@@ -16,6 +16,8 @@ export interface CsvResult {
   errors: { line: number; reason: string; harmless?: boolean }[];
   /** Texte placé avant les titres de colonnes, sans accents ni majuscules. */
   title?: string;
+  /** Numéro de compte lu dans un PDF. */
+  accountNumber?: string;
   /** Banque reconnue à ses titres de colonnes. */
   layout?: "Crédit Agricole" | "Boursorama";
   /** Soldes avant et après les opérations du relevé, en centimes. */
