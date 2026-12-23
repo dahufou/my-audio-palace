@@ -12,6 +12,8 @@ export interface Statement extends CsvResult {
   bank?: Bank;
   type: "account" | "card" | "savings";
   savingsType?: SavingsType;
+  /** Quatre derniers chiffres du numéro de compte, pour distinguer deux comptes d'une même banque. */
+  ref?: string;
 }
 
 const CARD =
@@ -22,7 +24,13 @@ const CURRENT = /\bcompte (de |en )?(depot|courant|cheques?|joint|bancaire)\b|\b
 
 /** Lit un relevé CSV, Excel ou PDF. Le format est déduit du contenu, pas de l'extension. */
 export async function readStatements(name: string, bytes: ArrayBuffer): Promise<Statement[]> {
-  return (await readResults(bytes)).map((result) => describe(name, result));
+  return (await readResults(bytes)).map((result) => ({ ...describe(name, result), ref: accountRef(result.title) }));
+}
+
+function accountRef(title = ""): string | undefined {
+  const line = title.split("\n").find((l) => /\b(compte|livret|carte)\b/.test(l) && !/^solde/.test(l));
+  const number = line?.match(/\d(?: ?\d){7,}/)?.[0];
+  return number?.replace(/ /g, "").slice(-4);
 }
 
 async function readResults(bytes: ArrayBuffer): Promise<CsvResult[]> {

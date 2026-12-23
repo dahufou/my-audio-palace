@@ -12,7 +12,8 @@ export interface CsvRow {
 
 export interface CsvResult {
   rows: CsvRow[];
-  errors: { line: number; reason: string }[];
+  /** `harmless` : la ligne ne peut pas fausser le total (montant nul, ligne de pied sans date). */
+  errors: { line: number; reason: string; harmless?: boolean }[];
   /** Texte placé avant les titres de colonnes, sans accents ni majuscules. */
   title?: string;
   /** Banque reconnue à ses titres de colonnes. */
@@ -108,7 +109,8 @@ export function parseTables(lines: string[][], strictWidth = false): CsvResult[]
       result.closing = balance.cents;
       result.closingDate = balance.date;
       // Avec une ligne illisible, le solde de départ calculé serait faux.
-      if (result.errors.length === 0) result.opening = balance.cents - result.rows.reduce((s, r) => s + r.amount, 0);
+      if (result.errors.every((e) => e.harmless))
+        result.opening = balance.cents - result.rows.reduce((s, r) => s + r.amount, 0);
     }
     return result;
   });
@@ -134,7 +136,7 @@ function readRows(lines: string[][], header: number, end: number, cols: Columns,
   for (let i = header + 1; i < end; i++) {
     const cells = lines[i]!;
     if (cells.every((c) => !c.trim())) continue;
-    const fail = (reason: string) => result.errors.push({ line: i + 1, reason });
+    const fail = (reason: string, harmless = false) => result.errors.push({ line: i + 1, reason, harmless });
 
     // Ex. "01/02/2026,Courses,-12,50" : sans ce contrôle, on importerait -12 €.
     if (strictWidth && cells.slice(width).some((c) => c.trim())) {
@@ -143,9 +145,10 @@ function readRows(lines: string[][], header: number, end: number, cols: Columns,
     }
     const date = parseDate(cells[cols.date] ?? "");
     const { amount, raw } = readAmount(cells, cols);
-    if (!date) fail(`date illisible « ${cells[cols.date] ?? ""} »`);
+    if (!(cells[cols.date] ?? "").trim()) fail("ligne sans date", true);
+    else if (!date) fail(`date illisible « ${cells[cols.date] ?? ""} »`);
     else if (amount === null) fail(`montant illisible « ${raw} »`);
-    else if (amount === 0) fail("montant nul");
+    else if (amount === 0) fail("montant nul", true);
     else {
       const label = (cells[cols.label] ?? "").replace(/\s+/g, " ").trim() || "Sans libellé";
       result.rows.push({ date, label, amount, kind: guessKind(label, amount) });
